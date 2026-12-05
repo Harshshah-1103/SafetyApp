@@ -28,11 +28,17 @@ interface LocationDao {
     suspend fun getLatestValid(): LocationEntity?
 
     @Query("SELECT * FROM locations WHERE (latitude != 0.0 OR longitude != 0.0) AND accuracy <= :maxAccuracy ORDER BY timestamp DESC LIMIT 1")
-    suspend fun getLatestAccurate(maxAccuracy: Float = 250f): LocationEntity?
+    suspend fun getLatestAccurate(maxAccuracy: Float = 350f): LocationEntity?
+
+    @Query("SELECT * FROM locations WHERE source = 'GPS' AND (latitude != 0.0 OR longitude != 0.0) ORDER BY timestamp DESC LIMIT 1")
+    suspend fun getLastKnownGps(): LocationEntity?
 
     @Query("SELECT COUNT(*) FROM locations WHERE is_synced = 0 AND (latitude != 0.0 OR longitude != 0.0)")
     fun observePendingCount(): Flow<Int>
 
     @Query("DELETE FROM locations WHERE timestamp < :cutoffMillis AND is_synced = 1")
     suspend fun deleteSyncedOlderThan(cutoffMillis: Long)
+
+    @Query("DELETE FROM locations WHERE id NOT IN (SELECT id FROM locations ORDER BY timestamp DESC LIMIT 100)")
+    suspend fun trimToLast100()
 }

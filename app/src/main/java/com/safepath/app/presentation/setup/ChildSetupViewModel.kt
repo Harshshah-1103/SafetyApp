@@ -21,6 +21,7 @@ data class ChildSetupUiState(
     val deviceId: String = "",
     val isTrackingActive: Boolean = false,
     val isPrivacyModeEnabled: Boolean = false,
+    val geolocationApiKey: String = "",
     val hasForegroundLocation: Boolean = false,
     val hasBackgroundLocation: Boolean = false,
     val hasNotifications: Boolean = false,
@@ -40,12 +41,14 @@ class ChildSetupViewModel @Inject constructor(
         preferencesRepository.deviceIdFlow,
         LocationTrackerService.isRunning,
         preferencesRepository.isPrivacyModeEnabledFlow,
+        preferencesRepository.geolocationApiKeyFlow,
         refreshTick
-    ) { deviceId, running, privacy, _ ->
+    ) { deviceId, running, privacy, geoKey, _ ->
         ChildSetupUiState(
             deviceId = deviceId,
             isTrackingActive = running,
             isPrivacyModeEnabled = privacy || appShortcutsManager.isLauncherIconHidden(),
+            geolocationApiKey = geoKey,
             hasForegroundLocation = PermissionHelper.hasForegroundLocationPermission(context),
             hasBackgroundLocation = PermissionHelper.hasBackgroundLocationPermission(context),
             hasNotifications = PermissionHelper.hasNotificationPermission(context),
@@ -68,6 +71,10 @@ class ChildSetupViewModel @Inject constructor(
             preferencesRepository.setPrivacyModeEnabled(enabled)
             appShortcutsManager.setPrivacyMode(enabled)
         }
+    }
+
+    fun saveGeolocationApiKey(apiKey: String) {
+        viewModelScope.launch { preferencesRepository.setGeolocationApiKey(apiKey) }
     }
 
     fun startSafetyNet() {

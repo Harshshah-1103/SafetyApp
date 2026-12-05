@@ -65,6 +65,7 @@ class GpsLocationProvider @Inject constructor(
                         timestamp = loc.time.takeIf { it > 0L } ?: System.currentTimeMillis(),
                         source = LocationSource.GPS,
                         batteryLevel = batteryStatusProvider.getBatteryPercentage(),
+                        gpsEnabled = true,
                         rawNetworkData = emptyList()
                     )
                 )

@@ -20,6 +20,14 @@ android {
         vectorDrawables {
             useSupportLibrary = true
         }
+
+        val mapsGeoApiKey = (
+            System.getenv("VITE_GOOGLE_MAPS_API_KEY")
+                ?: System.getenv("MAPS_API_KEY")
+                ?: project.findProperty("MAPS_API_KEY") as? String
+                ?: ""
+            ).replace("\"", "\\\"")
+        buildConfigField("String", "MAPS_GEOLOCATION_API_KEY", "\"$mapsGeoApiKey\"")
     }
 
     buildTypes {

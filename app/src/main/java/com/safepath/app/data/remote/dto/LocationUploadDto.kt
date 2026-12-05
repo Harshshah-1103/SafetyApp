@@ -18,6 +18,7 @@ data class LocationUploadDto(
     @SerializedName("timestamp") val timestamp: Long,
     @SerializedName("source") val source: String,
     @SerializedName("battery_level") val batteryLevel: Int,
+    @SerializedName("gps_enabled") val gpsEnabled: Boolean,
     @SerializedName("raw_network_data") val rawNetworkData: List<RawNetworkSignalDto>
 )
 
@@ -36,6 +37,7 @@ fun LocationPayload.toDto() = LocationUploadDto(
     timestamp = timestamp,
     source = source.name,
     batteryLevel = batteryLevel,
+    gpsEnabled = gpsEnabled,
     rawNetworkData = rawNetworkData.map {
         RawNetworkSignalDto(it.type.name, it.identifier, it.signalStrengthDbm, it.metadata)
     }

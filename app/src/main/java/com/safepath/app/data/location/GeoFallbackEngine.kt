@@ -30,10 +30,13 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Strategy Pattern coordinator implementing SafePath's 3-state Geo-Fallback Engine:
- * 1. GPS Active -> [GpsLocationProvider] (10s interval).
- * 2. GPS Disabled / Timed Out -> [NetworkLocationProvider] (Wi-Fi BSSID + Cell ID).
- * 3. Offline -> Writes every fix to Room DB first and flushes automatically when online.
+ * Strategy Pattern coordinator implementing SafePath's 4-Priority Geo-Fallback Engine:
+ * 1. **Priority 1 (GPS):** If GPS is enabled and a fresh fix (<60s) is available -> [GpsLocationProvider].
+ * 2. **Priority 2 (Wi-Fi):** Top 10 strongest BSSIDs + RSSI posted to Google Geolocation API (`50f`).
+ * 3. **Priority 3 (Cell):** GSM/WCDMA/LTE/NR cell towers posted to Google Geolocation API (`300f`).
+ * 4. **Priority 4 (Cached):** Last known GPS / Room accurate coordinate (`CACHED`) to avoid 25km IP drift.
+ *
+ * Every fix is persisted to Room first (capping the rolling cache at 100 points) and synced to Firestore.
  */
 @Singleton
 class GeoFallbackEngine @Inject constructor(
@@ -74,7 +77,7 @@ class GeoFallbackEngine @Inject constructor(
                     } else if (useGpsStrategy.value) {
                         val elapsed = System.currentTimeMillis() - lastGpsFixTimestamp
                         if (lastGpsFixTimestamp > 0L && elapsed > GPS_TIMEOUT_MS) {
-                            Log.w(TAG, "GPS stalled ${elapsed}ms; failing over to NetworkLocationProvider")
+                            Log.w(TAG, "GPS stalled ${elapsed}ms (>60s); failing over to Wi-Fi/Cell/Cached")
                             useGpsStrategy.value = false
                         }
                     } else {
@@ -138,7 +141,7 @@ class GeoFallbackEngine @Inject constructor(
             !online -> TrackingState.OfflineQueued(pending)
             currentStrategy === gpsProvider -> TrackingState.GpsActive
             else -> TrackingState.NetworkFallback(
-                if (gpsProvider.isAvailable()) "Weak GPS signal" else "GPS disabled"
+                if (gpsProvider.isAvailable()) "Wi-Fi / Cell Fallback" else "GPS Off (Fallback)"
             )
         }
     }
@@ -158,7 +161,7 @@ class GeoFallbackEngine @Inject constructor(
         private const val TAG = "GeoFallbackEngine"
         const val GPS_INTERVAL_MS = 10_000L
         const val FALLBACK_INTERVAL_MS = 20_000L
-        private const val GPS_TIMEOUT_MS = 25_000L
+        private const val GPS_TIMEOUT_MS = 60_000L
         private const val EVAL_INTERVAL_MS = 10_000L
     }
 }

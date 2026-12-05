@@ -56,8 +56,11 @@ class FirestoreLocationRepository @Inject constructor(
         }
     }
 
-    override suspend fun recordLocation(payload: LocationPayload): Long =
-        locationDao.insert(payload.toEntity())
+    override suspend fun recordLocation(payload: LocationPayload): Long {
+        val rowId = locationDao.insert(payload.toEntity())
+        locationDao.trimToLast100()
+        return rowId
+    }
 
     override suspend fun syncLocationToBackend(payload: LocationPayload): Boolean {
         if (payload.latitude == 0.0 && payload.longitude == 0.0) {

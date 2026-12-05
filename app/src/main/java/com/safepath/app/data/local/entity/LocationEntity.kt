@@ -17,14 +17,35 @@ data class LocationEntity(
     @ColumnInfo(name = "timestamp") val timestamp: Long,
     @ColumnInfo(name = "source") val source: LocationSource,
     @ColumnInfo(name = "battery_level") val batteryLevel: Int,
+    @ColumnInfo(name = "gps_enabled") val gpsEnabled: Boolean = true,
     @ColumnInfo(name = "raw_network_data") val rawNetworkData: List<RawNetworkSignal>,
     @ColumnInfo(name = "is_synced") val isSynced: Boolean = false
 )
 
 fun LocationEntity.toDomain() = LocationPayload(
-    id, deviceId, latitude, longitude, accuracy, timestamp, source, batteryLevel, rawNetworkData, isSynced
+    id = id,
+    deviceId = deviceId,
+    latitude = latitude,
+    longitude = longitude,
+    accuracy = accuracy,
+    timestamp = timestamp,
+    source = source,
+    batteryLevel = batteryLevel,
+    gpsEnabled = gpsEnabled,
+    rawNetworkData = rawNetworkData,
+    isSynced = isSynced
 )
 
 fun LocationPayload.toEntity() = LocationEntity(
-    id, deviceId, latitude, longitude, accuracy, timestamp, source, batteryLevel, rawNetworkData, isSynced
+    id = id,
+    deviceId = deviceId,
+    latitude = latitude,
+    longitude = longitude,
+    accuracy = accuracy,
+    timestamp = timestamp,
+    source = source,
+    batteryLevel = batteryLevel,
+    gpsEnabled = gpsEnabled,
+    rawNetworkData = rawNetworkData,
+    isSynced = isSynced
 )

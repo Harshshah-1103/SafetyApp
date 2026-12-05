@@ -17,9 +17,12 @@ import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.GpsFixed
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.LinkOff
+import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -46,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.safepath.app.domain.model.LocationPayload
+import com.safepath.app.domain.model.LocationSource
 import com.safepath.app.domain.model.TrackingState
 import com.safepath.app.presentation.dashboard.components.LiveTrackingMap
 import java.text.SimpleDateFormat
@@ -224,6 +228,12 @@ fun ParentDashboardScreen(
 @Composable
 private fun HistoryRow(item: LocationPayload) {
     val timeFormatter = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
+    val sourceIcon = when (item.source) {
+        LocationSource.GPS -> Icons.Rounded.GpsFixed
+        LocationSource.WIFI -> Icons.Rounded.Wifi
+        LocationSource.CELL -> Icons.Rounded.SignalCellularAlt
+        LocationSource.CACHED -> Icons.Rounded.History
+    }
     Card(Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -232,19 +242,29 @@ private fun HistoryRow(item: LocationPayload) {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
-                Text(
-                    text = String.format(Locale.US, "%.5f, %.5f", item.latitude, item.longitude),
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Medium
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(
+                    imageVector = sourceIcon,
+                    contentDescription = item.source.name,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Column {
+                    Text(
+                        text = String.format(Locale.US, "%.5f, %.5f", item.latitude, item.longitude),
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Medium
+                        )
                     )
-                )
-                Text(
-                    text = "${timeFormatter.format(Date(item.timestamp))} • ${item.source.name} • ±${item.accuracy.toInt()}m • ${item.batteryLevel}%",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                    Text(
+                        text = "${timeFormatter.format(Date(item.timestamp))} • ${item.source.name} • ±${item.accuracy.toInt()}m • ${item.batteryLevel}%",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
             Icon(
                 imageVector = if (item.isSynced) Icons.Rounded.CloudDone else Icons.Rounded.CloudQueue,
