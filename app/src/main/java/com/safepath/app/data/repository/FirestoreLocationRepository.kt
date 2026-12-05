@@ -57,6 +57,16 @@ class FirestoreLocationRepository @Inject constructor(
     }
 
     override suspend fun recordLocation(payload: LocationPayload): Long {
+        if (payload.source == LocationSource.CACHED) {
+            val latest = locationDao.getLatestValid()
+            if (latest != null &&
+                latest.latitude == payload.latitude &&
+                latest.longitude == payload.longitude &&
+                latest.timestamp == payload.timestamp
+            ) {
+                return latest.id
+            }
+        }
         val rowId = locationDao.insert(payload.toEntity())
         locationDao.trimToLast100()
         return rowId
@@ -99,14 +109,15 @@ class FirestoreLocationRepository @Inject constructor(
                 val prevAccuracy = existing.getDouble("accuracy") ?: Double.MAX_VALUE
                 val prevLat = existing.getDouble("latitude") ?: 0.0
                 val prevLng = existing.getDouble("longitude") ?: 0.0
+                val prevSource = existing.getString("source") ?: payload.source.name
                 val hasAccurateExisting = prevAccuracy <= 250.0 && (prevLat != 0.0 || prevLng != 0.0)
-                val incomingIsCoarseIp = payload.accuracy >= 5000f
+                val incomingIsCoarseIp = payload.source == LocationSource.IP || payload.accuracy >= 5000f
 
                 val updateMap = hashMapOf<String, Any>(
                     "latitude" to if (hasAccurateExisting && incomingIsCoarseIp) prevLat else payload.latitude,
                     "longitude" to if (hasAccurateExisting && incomingIsCoarseIp) prevLng else payload.longitude,
                     "accuracy" to if (hasAccurateExisting && incomingIsCoarseIp) prevAccuracy else payload.accuracy.toDouble(),
-                    "source" to payload.source.name,
+                    "source" to if (hasAccurateExisting && incomingIsCoarseIp) prevSource else payload.source.name,
                     "batteryLevel" to payload.batteryLevel,
                     "isGpsEnabled" to gpsEnabled,
                     "isTrackingActive" to true,
@@ -119,9 +130,9 @@ class FirestoreLocationRepository @Inject constructor(
             val hasAccuratePin = existing.exists() &&
                 (existing.getDouble("accuracy") ?: Double.MAX_VALUE) <= 250.0 &&
                 ((existing.getDouble("latitude") ?: 0.0) != 0.0 || (existing.getDouble("longitude") ?: 0.0) != 0.0)
-            val isCoarseIp = payload.accuracy >= 5000f
+            val isCoarseIp = payload.source == LocationSource.IP || payload.accuracy >= 5000f
 
-            if (!(hasAccuratePin && isCoarseIp)) {
+            if (!(hasAccuratePin && isCoarseIp) && payload.source != LocationSource.CACHED) {
                 val locDocId = "fix_${payload.timestamp}_${payload.id.coerceAtLeast(0L)}"
                 val signals = payload.rawNetworkData.take(20).map { sig ->
                     hashMapOf(

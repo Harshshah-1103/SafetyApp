@@ -24,11 +24,11 @@ interface LocationDao {
     @Query("SELECT * FROM locations WHERE (latitude != 0.0 OR longitude != 0.0) ORDER BY timestamp DESC LIMIT 1")
     fun observeLatest(): Flow<LocationEntity?>
 
-    @Query("SELECT * FROM locations WHERE (latitude != 0.0 OR longitude != 0.0) ORDER BY timestamp DESC LIMIT 1")
+    @Query("SELECT * FROM locations WHERE (latitude != 0.0 OR longitude != 0.0) AND source != 'IP' ORDER BY timestamp DESC LIMIT 1")
     suspend fun getLatestValid(): LocationEntity?
 
-    @Query("SELECT * FROM locations WHERE (latitude != 0.0 OR longitude != 0.0) AND accuracy <= :maxAccuracy ORDER BY timestamp DESC LIMIT 1")
-    suspend fun getLatestAccurate(maxAccuracy: Float = 350f): LocationEntity?
+    @Query("SELECT * FROM locations WHERE (latitude != 0.0 OR longitude != 0.0) AND source != 'IP' AND accuracy <= :maxAccuracy ORDER BY timestamp DESC LIMIT 1")
+    suspend fun getLatestAccurate(maxAccuracy: Float = 500f): LocationEntity?
 
     @Query("SELECT * FROM locations WHERE source = 'GPS' AND (latitude != 0.0 OR longitude != 0.0) ORDER BY timestamp DESC LIMIT 1")
     suspend fun getLastKnownGps(): LocationEntity?

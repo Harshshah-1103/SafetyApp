@@ -31,7 +31,7 @@
         },
         "source": {
           "type": "string",
-          "enum": ["GPS", "WIFI", "CELL", "CACHED"],
+          "enum": ["GPS", "FUSED", "WIFI", "CELL", "CACHED", "IP", "MANUAL"],
           "description": "Active Geo-Fallback source strategy."
         },
         "batteryLevel": {
@@ -111,7 +111,7 @@
         },
         "source": {
           "type": "string",
-          "enum": ["GPS", "WIFI", "CELL", "CACHED"],
+          "enum": ["GPS", "FUSED", "WIFI", "CELL", "CACHED", "IP", "MANUAL"],
           "description": "Geo-Fallback provider source."
         },
         "batteryLevel": {

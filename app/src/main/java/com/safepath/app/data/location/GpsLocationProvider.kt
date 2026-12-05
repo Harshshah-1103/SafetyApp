@@ -28,11 +28,12 @@ import javax.inject.Singleton
 import kotlin.coroutines.resume
 
 /**
- * Primary high-accuracy strategy polling at a 10-second cadence via [FusedLocationProviderClient].
+ * Priority 1 (GPS) strategy polling at a 10-second cadence via [FusedLocationProviderClient]
+ * targeting 0–50m accuracy when hardware GPS is enabled.
  *
- * Emits an immediate (<1-3s) initial fix from OS `lastLocation` or a quick
- * `PRIORITY_BALANCED_POWER_ACCURACY` probe while cold GPS satellites acquire,
- * so the parent map never stalls waiting for the first satellite lock indoors.
+ * While waiting for a cold satellite lock indoors, emits an immediate startup fix from OS
+ * `lastLocation` (honestly labeled `CACHED` if older than 30s) or a quick balanced Fused probe
+ * (honestly labeled `FUSED`) with actual reported accuracy in meters.
  */
 @Singleton
 class GpsLocationProvider @Inject constructor(
@@ -75,7 +76,7 @@ class GpsLocationProvider @Inject constructor(
                         deviceId = deviceId,
                         latitude = loc.latitude,
                         longitude = loc.longitude,
-                        accuracy = loc.accuracy,
+                        accuracy = if (loc.hasAccuracy()) loc.accuracy else 50f,
                         timestamp = loc.time.takeIf { it > 0L } ?: System.currentTimeMillis(),
                         source = LocationSource.GPS,
                         batteryLevel = batteryStatusProvider.getBatteryPercentage(),
@@ -89,47 +90,61 @@ class GpsLocationProvider @Inject constructor(
         fusedLocationClient.requestLocationUpdates(request, callback, Looper.getMainLooper())
             .addOnFailureListener { close(it) }
 
-        // Instant startup fix so cold GPS satellite acquisition does not delay the first coordinate
         launch {
-            var emittedInitial = false
+            var emittedFreshInitial = false
             val lastLoc = fetchLastLocationFast()
-            if (lastLoc != null &&
-                isValidCoord(lastLoc.latitude, lastLoc.longitude) &&
-                lastLoc.accuracy <= 250f &&
-                (System.currentTimeMillis() - lastLoc.time) <= MAX_INITIAL_LAST_LOCATION_AGE_MS &&
-                !receivedHighAccuracyFix.get()
-            ) {
-                trySend(
-                    LocationPayload(
-                        deviceId = deviceId,
-                        latitude = lastLoc.latitude,
-                        longitude = lastLoc.longitude,
-                        accuracy = lastLoc.accuracy.coerceAtLeast(15f),
-                        timestamp = lastLoc.time.takeIf { it > 0L } ?: System.currentTimeMillis(),
-                        source = if (lastLoc.accuracy <= 35f) LocationSource.GPS else LocationSource.WIFI,
-                        batteryLevel = batteryStatusProvider.getBatteryPercentage(),
-                        gpsEnabled = true,
-                        rawNetworkData = emptyList()
+            if (lastLoc != null && isValidCoord(lastLoc.latitude, lastLoc.longitude)) {
+                val fixTime = lastLoc.time.takeIf { it > 0L } ?: 0L
+                val ageMs = if (fixTime > 0L) System.currentTimeMillis() - fixTime else Long.MAX_VALUE
+                val acc = if (lastLoc.hasAccuracy()) lastLoc.accuracy else 50f
+
+                if (ageMs in 0..MAX_FRESH_GPS_AGE_MS && acc <= 50f && !receivedHighAccuracyFix.get()) {
+                    trySend(
+                        LocationPayload(
+                            deviceId = deviceId,
+                            latitude = lastLoc.latitude,
+                            longitude = lastLoc.longitude,
+                            accuracy = acc,
+                            timestamp = fixTime,
+                            source = LocationSource.GPS,
+                            batteryLevel = batteryStatusProvider.getBatteryPercentage(),
+                            gpsEnabled = true,
+                            rawNetworkData = emptyList()
+                        )
                     )
-                )
-                emittedInitial = true
+                    emittedFreshInitial = true
+                } else if (ageMs in 0..MAX_INITIAL_CACHED_AGE_MS && acc <= 500f && !receivedHighAccuracyFix.get()) {
+                    trySend(
+                        LocationPayload(
+                            deviceId = deviceId,
+                            latitude = lastLoc.latitude,
+                            longitude = lastLoc.longitude,
+                            accuracy = acc,
+                            timestamp = fixTime,
+                            source = LocationSource.CACHED,
+                            batteryLevel = batteryStatusProvider.getBatteryPercentage(),
+                            gpsEnabled = true,
+                            rawNetworkData = emptyList()
+                        )
+                    )
+                }
             }
 
-            if (!emittedInitial && !receivedHighAccuracyFix.get()) {
+            if (!emittedFreshInitial && !receivedHighAccuracyFix.get()) {
                 val quickLoc = fetchQuickBalancedFix()
                 if (quickLoc != null &&
                     isValidCoord(quickLoc.latitude, quickLoc.longitude) &&
-                    quickLoc.accuracy <= 300f &&
                     !receivedHighAccuracyFix.get()
                 ) {
+                    val acc = if (quickLoc.hasAccuracy()) quickLoc.accuracy else 100f
                     trySend(
                         LocationPayload(
                             deviceId = deviceId,
                             latitude = quickLoc.latitude,
                             longitude = quickLoc.longitude,
-                            accuracy = quickLoc.accuracy.coerceAtLeast(25f),
+                            accuracy = acc,
                             timestamp = quickLoc.time.takeIf { it > 0L } ?: System.currentTimeMillis(),
-                            source = if (quickLoc.accuracy <= 35f) LocationSource.GPS else LocationSource.WIFI,
+                            source = LocationSource.FUSED,
                             batteryLevel = batteryStatusProvider.getBatteryPercentage(),
                             gpsEnabled = true,
                             rawNetworkData = emptyList()
@@ -166,6 +181,7 @@ class GpsLocationProvider @Inject constructor(
         lat in -90.0..90.0 && lng in -180.0..180.0 && (lat != 0.0 || lng != 0.0)
 
     companion object {
-        private const val MAX_INITIAL_LAST_LOCATION_AGE_MS = 120_000L
+        private const val MAX_FRESH_GPS_AGE_MS = 30_000L
+        private const val MAX_INITIAL_CACHED_AGE_MS = 120_000L
     }
 }

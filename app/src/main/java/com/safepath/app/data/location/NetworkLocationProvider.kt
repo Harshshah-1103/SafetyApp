@@ -6,12 +6,16 @@ import android.location.Location
 import android.location.LocationManager
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.CancellationSignal
+import android.os.SystemClock
 import android.telephony.CellIdentityNr
 import android.telephony.CellInfoGsm
 import android.telephony.CellInfoLte
 import android.telephony.CellInfoNr
 import android.telephony.CellInfoWcdma
 import android.telephony.TelephonyManager
+import androidx.core.content.ContextCompat
+import androidx.core.location.LocationManagerCompat
 import com.google.android.gms.location.FusedLocationProviderClient
 import com.google.android.gms.location.Priority
 import com.google.android.gms.tasks.CancellationTokenSource
@@ -19,6 +23,7 @@ import com.safepath.app.data.local.dao.FingerprintDao
 import com.safepath.app.data.local.dao.LocationDao
 import com.safepath.app.data.local.entity.FingerprintEntity
 import com.safepath.app.data.remote.api.BeaconDbApiService
+import com.safepath.app.data.remote.api.IpGeolocationApiService
 import com.safepath.app.data.remote.dto.BeaconDbCellTower
 import com.safepath.app.data.remote.dto.BeaconDbRequest
 import com.safepath.app.data.remote.dto.BeaconDbWifiAp
@@ -38,19 +43,22 @@ import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.resume
+import kotlin.math.pow
 
 /**
- * 100% lifetime-free multi-source non-GPS fallback provider (zero paid API keys):
+ * Multi-tier non-GPS fallback provider implementing Priorities 2–6 cleanly without
+ * bypassing Android permissions or faking accuracy/freshness:
  *
- * 1. **Play Services Balanced Wi-Fi/Network (`WIFI`, <=200m):** Built-in Wi-Fi + cell triangulation.
- * 2. **BeaconDB Wi-Fi Geolocation (`WIFI`, <=500m):** Free, open-source, zero-key Ichnaea/MLS API
- *    using the top 10 strongest Wi-Fi BSSIDs (`considerIp = false`).
- * 3. **On-Device Wi-Fi Fingerprint Cache (`WIFI`):** Offline Room match against previously
- *    observed Wi-Fi routers learned from earlier accurate GPS/Wi-Fi fixes.
- * 4. **Play Services Low-Power Cell (`CELL`, <=500m):** Built-in cell-tower positioning.
- * 5. **BeaconDB Cell Tower Geolocation (`CELL`, <=2000m):** Free zero-key GSM/WCDMA/LTE cell lookup.
- * 6. **On-Device Cell Fingerprint Cache (`CELL`):** Offline Room match against learned cell towers.
- * 7. **Room `CACHED`:** Last known GPS or accurate Room coordinate so the map never jumps ~25 km.
+ * - **Priority 2 (`FUSED`):** Google Play Services Balanced Network + Android `NETWORK_PROVIDER`
+ *   (target 50–100m when possible when OS Location is ON and GPS is OFF).
+ * - **Priority 3 (`WIFI`):** Rate-limited fresh Wi-Fi scan BSSIDs -> zero-key BeaconDB Wi-Fi
+ *   (`considerIp = false`) -> RSSI-weighted multi-AP local Room fingerprint trilateration.
+ * - **Priority 4 (`CELL`):** Play Services Low-Power -> BeaconDB Cell Tower lookup (`considerIp = false`)
+ *   -> local Cell fingerprint match.
+ * - **Priority 5 (`CACHED`):** Recent Room / OS cached non-IP coordinate preserving original
+ *   capture `timestamp` and `accuracy` (never labeled fresh).
+ * - **Priority 6 (`IP`):** Server-side IP geolocation (`BeaconDB considerIp=true` -> `ipwho.is`)
+ *   with honest coarse city/ISP accuracy when no better source is available.
  */
 @Singleton
 class NetworkLocationProvider @Inject constructor(
@@ -59,10 +67,15 @@ class NetworkLocationProvider @Inject constructor(
     private val batteryStatusProvider: BatteryStatusProvider,
     private val locationDao: LocationDao,
     private val fingerprintDao: FingerprintDao,
-    private val beaconDbApiService: BeaconDbApiService
+    private val beaconDbApiService: BeaconDbApiService,
+    private val ipGeolocationApiService: IpGeolocationApiService,
+    private val connectivityObserver: ConnectivityObserver
 ) : LocationProvider {
 
-    override val providerSource: LocationSource = LocationSource.WIFI
+    override val providerSource: LocationSource = LocationSource.FUSED
+
+    @Volatile
+    private var lastWifiScanAtMs: Long = 0L
 
     override fun isAvailable(): Boolean = PermissionHelper.hasForegroundLocationPermission(context)
 
@@ -93,7 +106,7 @@ class NetworkLocationProvider @Inject constructor(
                         signalKey = "WIFI:${sig.identifier}",
                         latitude = lat,
                         longitude = lng,
-                        accuracy = accuracy.coerceAtLeast(50f),
+                        accuracy = accuracy,
                         updatedAt = now
                     )
                 )
@@ -104,7 +117,7 @@ class NetworkLocationProvider @Inject constructor(
                         signalKey = "CELL:${sig.identifier}",
                         latitude = lat,
                         longitude = lng,
-                        accuracy = accuracy.coerceAtLeast(200f),
+                        accuracy = accuracy.coerceAtLeast(150f),
                         updatedAt = now
                     )
                 )
@@ -120,81 +133,100 @@ class NetworkLocationProvider @Inject constructor(
 
     private suspend fun resolveNextFallbackFix(deviceId: String): LocationPayload? {
         val gpsOn = isGpsHardwareEnabled()
+        val osLocationOn = isOsLocationEnabled()
         val battery = batteryStatusProvider.getBatteryPercentage()
         val now = System.currentTimeMillis()
+
+        if (osLocationOn) {
+            triggerRateLimitedWifiScan(now)
+        }
+
         val wifiSignals = collectTopWifiSignals()
         val cellSignals = collectCellTowerSignals()
 
-        // 1. Free Play Services Balanced Wi-Fi/Network Triangulation (<200m indoors)
-        val wifiFix = fetchFusedWithPriority(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 5_000L)
-        if (wifiFix != null && wifiFix.accuracy <= MAX_WIFI_OS_ACCURACY) {
-            recordFingerprintsForFix(wifiFix.lat, wifiFix.lng, wifiFix.accuracy)
+        // Priority 2: Google Fused Network + OS Network Provider (when OS Location is ON)
+        var bestFusedCandidate: ResolvedCoord? = null
+        if (osLocationOn) {
+            val balanced = fetchFusedWithPriority(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 5_000L)
+            val osNetwork = if (balanced == null || balanced.accuracy > TARGET_HIGH_ACCURACY_METERS) {
+                fetchOsNetworkProviderFix(4_000L)
+            } else null
+
+            bestFusedCandidate = listOfNotNull(balanced, osNetwork)
+                .minByOrNull { it.accuracy }
+
+            if (bestFusedCandidate != null && bestFusedCandidate.accuracy <= TARGET_HIGH_ACCURACY_METERS) {
+                recordFingerprintsForFix(
+                    bestFusedCandidate.lat,
+                    bestFusedCandidate.lng,
+                    bestFusedCandidate.accuracy
+                )
+                return LocationPayload(
+                    deviceId = deviceId,
+                    latitude = bestFusedCandidate.lat,
+                    longitude = bestFusedCandidate.lng,
+                    accuracy = bestFusedCandidate.accuracy,
+                    timestamp = bestFusedCandidate.timestamp,
+                    source = LocationSource.FUSED,
+                    batteryLevel = battery,
+                    gpsEnabled = gpsOn,
+                    rawNetworkData = wifiSignals
+                )
+            }
+        }
+
+        // Priority 3: Wi-Fi Positioning (BeaconDB considerIp=false + RSSI-weighted local fingerprints)
+        val wifiCandidate = resolveBestWifiPosition(wifiSignals, now)
+        if (wifiCandidate != null && wifiCandidate.accuracy <= MAX_WIFI_ACCURACY_METERS) {
+            // Pick whichever achieves tighter accuracy between Fused (>100m) and Wi-Fi
+            if (bestFusedCandidate == null || wifiCandidate.accuracy <= bestFusedCandidate.accuracy) {
+                recordFingerprintsForFix(wifiCandidate.lat, wifiCandidate.lng, wifiCandidate.accuracy)
+                return LocationPayload(
+                    deviceId = deviceId,
+                    latitude = wifiCandidate.lat,
+                    longitude = wifiCandidate.lng,
+                    accuracy = wifiCandidate.accuracy,
+                    timestamp = wifiCandidate.timestamp,
+                    source = LocationSource.WIFI,
+                    batteryLevel = battery,
+                    gpsEnabled = gpsOn,
+                    rawNetworkData = wifiSignals
+                )
+            }
+        }
+
+        // Return Fused candidate (<=500m) if Wi-Fi did not beat it
+        if (bestFusedCandidate != null && bestFusedCandidate.accuracy <= MAX_FUSED_FALLBACK_METERS) {
             return LocationPayload(
                 deviceId = deviceId,
-                latitude = wifiFix.lat,
-                longitude = wifiFix.lng,
-                accuracy = wifiFix.accuracy.coerceAtLeast(25f),
-                timestamp = now,
-                source = LocationSource.WIFI,
+                latitude = bestFusedCandidate.lat,
+                longitude = bestFusedCandidate.lng,
+                accuracy = bestFusedCandidate.accuracy,
+                timestamp = bestFusedCandidate.timestamp,
+                source = LocationSource.FUSED,
                 batteryLevel = battery,
                 gpsEnabled = gpsOn,
-                rawNetworkData = wifiSignals
+                rawNetworkData = wifiSignals + cellSignals
             )
         }
 
-        // 2. Free Zero-Key BeaconDB Wi-Fi Geolocation (<=500m)
-        val beaconWifiAps = collectBeaconDbWifiAps()
-        if (beaconWifiAps.size >= 2) {
-            val beaconWifiFix = queryBeaconDb(BeaconDbRequest(considerIp = false, wifiAccessPoints = beaconWifiAps))
-            if (beaconWifiFix != null && beaconWifiFix.accuracy <= MAX_BEACONDB_WIFI_ACCURACY) {
-                val acc = beaconWifiFix.accuracy.coerceAtLeast(40f)
-                recordFingerprintsForFix(beaconWifiFix.lat, beaconWifiFix.lng, acc)
-                return LocationPayload(
-                    deviceId = deviceId,
-                    latitude = beaconWifiFix.lat,
-                    longitude = beaconWifiFix.lng,
-                    accuracy = acc,
-                    timestamp = now,
-                    source = LocationSource.WIFI,
-                    batteryLevel = battery,
-                    gpsEnabled = gpsOn,
-                    rawNetworkData = wifiSignals
-                )
-            }
-        }
+        // Priority 4: Cellular Positioning (Low-Power Fused / BeaconDB Cell / Cell Fingerprints)
+        val lowPowerCell = if (osLocationOn) {
+            fetchFusedWithPriority(Priority.PRIORITY_LOW_POWER, 3_500L)
+                ?.takeIf { it.accuracy <= MAX_CELL_ACCURACY_METERS }
+        } else null
+        val beaconCell = resolveBeaconDbCellPosition(now)
+        val localCell = resolveLocalCellFingerprint(cellSignals, now)
+        val bestCell = listOfNotNull(lowPowerCell, beaconCell, localCell)
+            .minByOrNull { it.accuracy }
 
-        // 3. Offline Local Wi-Fi Fingerprint Match (learned from prior accurate fixes)
-        if (wifiSignals.isNotEmpty()) {
-            val wifiMatch = runCatching {
-                fingerprintDao.findBestMatch(wifiSignals.map { "WIFI:${it.identifier}" })
-            }.getOrNull()
-            if (wifiMatch != null && isValidCoord(wifiMatch.latitude, wifiMatch.longitude)) {
-                return LocationPayload(
-                    deviceId = deviceId,
-                    latitude = wifiMatch.latitude,
-                    longitude = wifiMatch.longitude,
-                    accuracy = wifiMatch.accuracy.coerceAtLeast(75f),
-                    timestamp = now,
-                    source = LocationSource.WIFI,
-                    batteryLevel = battery,
-                    gpsEnabled = gpsOn,
-                    rawNetworkData = wifiSignals
-                )
-            }
-        }
-
-        // 4. Free Play Services Low-Power Cell Triangulation (<=500m)
-        val cellFix = wifiFix?.takeIf { it.accuracy <= MAX_CELL_OS_ACCURACY }
-            ?: fetchFusedWithPriority(Priority.PRIORITY_LOW_POWER, 3_500L)?.takeIf {
-                it.accuracy <= MAX_CELL_OS_ACCURACY
-            }
-        if (cellFix != null) {
+        if (bestCell != null && bestCell.accuracy <= MAX_CELL_ACCURACY_METERS) {
             return LocationPayload(
                 deviceId = deviceId,
-                latitude = cellFix.lat,
-                longitude = cellFix.lng,
-                accuracy = cellFix.accuracy.coerceAtLeast(100f),
-                timestamp = now,
+                latitude = bestCell.lat,
+                longitude = bestCell.lng,
+                accuracy = bestCell.accuracy,
+                timestamp = bestCell.timestamp,
                 source = LocationSource.CELL,
                 batteryLevel = battery,
                 gpsEnabled = gpsOn,
@@ -202,54 +234,15 @@ class NetworkLocationProvider @Inject constructor(
             )
         }
 
-        // 5. Free Zero-Key BeaconDB Cell Tower Geolocation (<=2000m)
-        val beaconCells = collectBeaconDbCellTowers()
-        if (beaconCells.isNotEmpty()) {
-            val beaconCellFix = queryBeaconDb(BeaconDbRequest(considerIp = false, cellTowers = beaconCells))
-            if (beaconCellFix != null && beaconCellFix.accuracy <= MAX_BEACONDB_CELL_ACCURACY) {
-                return LocationPayload(
-                    deviceId = deviceId,
-                    latitude = beaconCellFix.lat,
-                    longitude = beaconCellFix.lng,
-                    accuracy = beaconCellFix.accuracy.coerceAtLeast(150f),
-                    timestamp = now,
-                    source = LocationSource.CELL,
-                    batteryLevel = battery,
-                    gpsEnabled = gpsOn,
-                    rawNetworkData = wifiSignals + cellSignals
-                )
-            }
-        }
-
-        // 6. Offline Local Cell Tower Fingerprint Match
-        if (cellSignals.isNotEmpty()) {
-            val cellMatch = runCatching {
-                fingerprintDao.findBestMatch(cellSignals.map { "CELL:${it.identifier}" })
-            }.getOrNull()
-            if (cellMatch != null && isValidCoord(cellMatch.latitude, cellMatch.longitude)) {
-                return LocationPayload(
-                    deviceId = deviceId,
-                    latitude = cellMatch.latitude,
-                    longitude = cellMatch.longitude,
-                    accuracy = cellMatch.accuracy.coerceAtLeast(250f),
-                    timestamp = now,
-                    source = LocationSource.CELL,
-                    batteryLevel = battery,
-                    gpsEnabled = gpsOn,
-                    rawNetworkData = wifiSignals + cellSignals
-                )
-            }
-        }
-
-        // 7. Room / OS Cached Fallback (lastKnownGps or last accurate Room fix -> prevents 25km IP drift)
-        val lastGps = locationDao.getLastKnownGps() ?: locationDao.getLatestAccurate(MAX_CELL_OS_ACCURACY)
-        if (lastGps != null && isValidCoord(lastGps.latitude, lastGps.longitude)) {
+        // Priority 5: Recent Cached Location (honestly preserves original timestamp & accuracy)
+        val recentCached = resolveRecentCachedFix(now)
+        if (recentCached != null) {
             return LocationPayload(
                 deviceId = deviceId,
-                latitude = lastGps.latitude,
-                longitude = lastGps.longitude,
-                accuracy = lastGps.accuracy.coerceAtLeast(100f),
-                timestamp = now,
+                latitude = recentCached.lat,
+                longitude = recentCached.lng,
+                accuracy = recentCached.accuracy,
+                timestamp = recentCached.timestamp,
                 source = LocationSource.CACHED,
                 batteryLevel = battery,
                 gpsEnabled = gpsOn,
@@ -257,25 +250,157 @@ class NetworkLocationProvider @Inject constructor(
             )
         }
 
-        val osCached = fetchOsLastKnownLocation()
-        if (osCached != null && isValidCoord(osCached.lat, osCached.lng)) {
+        // Priority 6: Server-Side IP Geolocation (last automated fallback when internet is available)
+        val ipFix = resolveServerSideIpFix(now)
+        if (ipFix != null) {
             return LocationPayload(
                 deviceId = deviceId,
-                latitude = osCached.lat,
-                longitude = osCached.lng,
-                accuracy = osCached.accuracy.coerceAtLeast(100f),
-                timestamp = now,
-                source = LocationSource.CACHED,
+                latitude = ipFix.lat,
+                longitude = ipFix.lng,
+                accuracy = ipFix.accuracy,
+                timestamp = ipFix.timestamp,
+                source = LocationSource.IP,
                 batteryLevel = battery,
                 gpsEnabled = gpsOn,
-                rawNetworkData = wifiSignals + cellSignals
+                rawNetworkData = emptyList()
             )
         }
 
         return null
     }
 
-    private suspend fun queryBeaconDb(request: BeaconDbRequest): ResolvedCoord? {
+    private suspend fun resolveBestWifiPosition(
+        wifiSignals: List<RawNetworkSignal>,
+        now: Long
+    ): ResolvedCoord? {
+        val beaconWifiAps = collectBeaconDbWifiAps()
+        val beaconFix = if (beaconWifiAps.size >= 2) {
+            queryBeaconDb(BeaconDbRequest(considerIp = false, wifiAccessPoints = beaconWifiAps), now)
+                ?.takeIf { it.accuracy <= MAX_WIFI_ACCURACY_METERS }
+        } else null
+
+        val localWeighted = resolveWeightedWifiFingerprint(wifiSignals, now)
+        return listOfNotNull(beaconFix, localWeighted).minByOrNull { it.accuracy }
+    }
+
+    private suspend fun resolveWeightedWifiFingerprint(
+        wifiSignals: List<RawNetworkSignal>,
+        now: Long
+    ): ResolvedCoord? {
+        if (wifiSignals.isEmpty()) return null
+        val rssiByKey = wifiSignals.associate { "WIFI:${it.identifier}" to it.signalStrengthDbm }
+        val matches = runCatching {
+            fingerprintDao.findAllMatches(rssiByKey.keys.toList())
+        }.getOrDefault(emptyList()).filter { isValidCoord(it.latitude, it.longitude) }
+
+        if (matches.isEmpty()) return null
+        if (matches.size == 1) {
+            val single = matches.first()
+            return ResolvedCoord(
+                lat = single.latitude,
+                lng = single.longitude,
+                accuracy = single.accuracy,
+                timestamp = now
+            )
+        }
+
+        var sumLat = 0.0
+        var sumLng = 0.0
+        var sumWeights = 0.0
+        matches.forEach { entity ->
+            val rssi = (rssiByKey[entity.signalKey] ?: -75).coerceIn(-95, -30)
+            val signalWeight = 10.0.pow((rssi + 100.0) / 20.0)
+            val weight = signalWeight / entity.accuracy.coerceAtLeast(15f).toDouble()
+            sumLat += entity.latitude * weight
+            sumLng += entity.longitude * weight
+            sumWeights += weight
+        }
+        if (sumWeights <= 0.0) return null
+
+        val centroidLat = sumLat / sumWeights
+        val centroidLng = sumLng / sumWeights
+        val distResult = FloatArray(1)
+        val maxSpread = matches.maxOf { entity ->
+            Location.distanceBetween(centroidLat, centroidLng, entity.latitude, entity.longitude, distResult)
+            distResult[0]
+        }
+        val baseAccuracy = matches.minOf { it.accuracy }
+        val honestAccuracy = maxOf(baseAccuracy, (maxSpread * 0.6f) + 25f)
+            .coerceAtMost(MAX_WIFI_ACCURACY_METERS)
+
+        return ResolvedCoord(
+            lat = centroidLat,
+            lng = centroidLng,
+            accuracy = honestAccuracy,
+            timestamp = now
+        )
+    }
+
+    private suspend fun resolveBeaconDbCellPosition(now: Long): ResolvedCoord? {
+        val towers = collectBeaconDbCellTowers()
+        if (towers.isEmpty()) return null
+        return queryBeaconDb(BeaconDbRequest(considerIp = false, cellTowers = towers), now)
+            ?.takeIf { it.accuracy <= MAX_CELL_ACCURACY_METERS }
+    }
+
+    private suspend fun resolveLocalCellFingerprint(
+        cellSignals: List<RawNetworkSignal>,
+        now: Long
+    ): ResolvedCoord? {
+        if (cellSignals.isEmpty()) return null
+        val match = runCatching {
+            fingerprintDao.findBestMatch(cellSignals.map { "CELL:${it.identifier}" })
+        }.getOrNull() ?: return null
+        if (!isValidCoord(match.latitude, match.longitude)) return null
+        return ResolvedCoord(match.latitude, match.longitude, match.accuracy, now)
+    }
+
+    private suspend fun resolveRecentCachedFix(now: Long): ResolvedCoord? {
+        val candidates = mutableListOf<ResolvedCoord>()
+
+        val roomFix = locationDao.getLatestAccurate(MAX_CELL_ACCURACY_METERS)
+            ?: locationDao.getLastKnownGps()
+            ?: locationDao.getLatestValid()
+        if (roomFix != null && isValidCoord(roomFix.latitude, roomFix.longitude)) {
+            candidates.add(ResolvedCoord(roomFix.latitude, roomFix.longitude, roomFix.accuracy, roomFix.timestamp))
+        }
+
+        fetchOsLastKnownLocation()?.let { candidates.add(it) }
+
+        return candidates
+            .filter { cand ->
+                cand.timestamp > 0L && (now - cand.timestamp) in 0..MAX_RECENT_CACHE_AGE_MS
+            }
+            .maxByOrNull { it.timestamp }
+    }
+
+    private suspend fun resolveServerSideIpFix(now: Long): ResolvedCoord? {
+        if (!connectivityObserver.isCurrentlyOnline()) return null
+
+        // Primary server-side IP geolocation via BeaconDB (returns server-estimated radius in meters)
+        val beaconIp = queryBeaconDb(BeaconDbRequest(considerIp = true), now)
+        if (beaconIp != null) return beaconIp
+
+        // Secondary server-side IP geolocation fallback via ipwho.is
+        val response = withTimeoutOrNull(5_000L) {
+            runCatching { ipGeolocationApiService.geolocateIp() }.getOrNull()
+        } ?: return null
+        if (!response.isSuccessful) return null
+        val body = response.body() ?: return null
+        if (!body.success) return null
+        val lat = body.latitude ?: return null
+        val lng = body.longitude ?: return null
+        if (!isValidCoord(lat, lng)) return null
+
+        return ResolvedCoord(
+            lat = lat,
+            lng = lng,
+            accuracy = DEFAULT_IP_ACCURACY_METERS,
+            timestamp = now
+        )
+    }
+
+    private suspend fun queryBeaconDb(request: BeaconDbRequest, now: Long): ResolvedCoord? {
         val response = withTimeoutOrNull(5_000L) {
             runCatching { beaconDbApiService.geolocate(request) }.getOrNull()
         } ?: return null
@@ -285,16 +410,13 @@ class NetworkLocationProvider @Inject constructor(
         val loc = body.location ?: return null
         if (!isValidCoord(loc.lat, loc.lng)) return null
         val acc = (body.accuracy ?: 150.0).toFloat()
-        return ResolvedCoord(loc.lat, loc.lng, acc)
+        return ResolvedCoord(loc.lat, loc.lng, acc, now)
     }
 
     @SuppressLint("MissingPermission")
     private suspend fun fetchFusedWithPriority(priority: Int, timeoutMs: Long): ResolvedCoord? {
         if (!PermissionHelper.hasForegroundLocationPermission(context)) return null
-        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
-        val anyProviderOn = runCatching { lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) }.getOrDefault(false) ||
-            runCatching { lm.isProviderEnabled(LocationManager.GPS_PROVIDER) }.getOrDefault(false)
-        if (!anyProviderOn) return null
+        if (!isOsLocationEnabled()) return null
 
         val current = withTimeoutOrNull(timeoutMs) {
             suspendCancellableCoroutine<Location?> { cont ->
@@ -306,16 +428,52 @@ class NetworkLocationProvider @Inject constructor(
             }
         }
         return if (current != null && isValidCoord(current.latitude, current.longitude)) {
-            ResolvedCoord(current.latitude, current.longitude, current.accuracy)
-        } else {
-            null
+            ResolvedCoord(
+                lat = current.latitude,
+                lng = current.longitude,
+                accuracy = if (current.hasAccuracy()) current.accuracy else 150f,
+                timestamp = current.time.takeIf { it > 0L } ?: System.currentTimeMillis()
+            )
+        } else null
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun fetchOsNetworkProviderFix(timeoutMs: Long): ResolvedCoord? {
+        if (!PermissionHelper.hasForegroundLocationPermission(context)) return null
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
+        if (!runCatching { lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) }.getOrDefault(false)) {
+            return null
         }
+
+        val current = withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine<Location?> { cont ->
+                val cancelSignal = CancellationSignal()
+                cont.invokeOnCancellation { cancelSignal.cancel() }
+                LocationManagerCompat.getCurrentLocation(
+                    lm,
+                    LocationManager.NETWORK_PROVIDER,
+                    cancelSignal,
+                    ContextCompat.getMainExecutor(context)
+                ) { loc ->
+                    if (cont.isActive) cont.resume(loc)
+                }
+            }
+        }
+        return if (current != null && isValidCoord(current.latitude, current.longitude)) {
+            ResolvedCoord(
+                lat = current.latitude,
+                lng = current.longitude,
+                accuracy = if (current.hasAccuracy()) current.accuracy else 200f,
+                timestamp = current.time.takeIf { it > 0L } ?: System.currentTimeMillis()
+            )
+        } else null
     }
 
     @SuppressLint("MissingPermission")
     private suspend fun fetchOsLastKnownLocation(): ResolvedCoord? {
         if (!PermissionHelper.hasForegroundLocationPermission(context)) return null
 
+        val candidates = mutableListOf<Location>()
         val lastFused = withTimeoutOrNull(1_500L) {
             suspendCancellableCoroutine<Location?> { cont ->
                 fusedLocationClient.lastLocation
@@ -323,20 +481,43 @@ class NetworkLocationProvider @Inject constructor(
                     .addOnFailureListener { if (cont.isActive) cont.resume(null) }
             }
         }
-        if (lastFused != null && isValidCoord(lastFused.latitude, lastFused.longitude) && lastFused.accuracy <= MAX_CELL_OS_ACCURACY) {
-            return ResolvedCoord(lastFused.latitude, lastFused.longitude, lastFused.accuracy.coerceAtLeast(50f))
+        if (lastFused != null) candidates.add(lastFused)
+
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        if (lm != null) {
+            listOf(
+                LocationManager.GPS_PROVIDER,
+                LocationManager.NETWORK_PROVIDER,
+                LocationManager.PASSIVE_PROVIDER
+            ).forEach { provider ->
+                runCatching { lm.getLastKnownLocation(provider) }.getOrNull()?.let { candidates.add(it) }
+            }
         }
 
-        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
-        val gpsLast = runCatching { lm.getLastKnownLocation(LocationManager.GPS_PROVIDER) }.getOrNull()
-        if (gpsLast != null && isValidCoord(gpsLast.latitude, gpsLast.longitude)) {
-            return ResolvedCoord(gpsLast.latitude, gpsLast.longitude, gpsLast.accuracy.coerceAtLeast(50f))
-        }
-        val netLast = runCatching { lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER) }.getOrNull()
-        if (netLast != null && isValidCoord(netLast.latitude, netLast.longitude) && netLast.accuracy <= MAX_CELL_OS_ACCURACY) {
-            return ResolvedCoord(netLast.latitude, netLast.longitude, netLast.accuracy.coerceAtLeast(100f))
-        }
-        return null
+        val best = candidates
+            .filter {
+                isValidCoord(it.latitude, it.longitude) &&
+                    it.time > 0L &&
+                    (!it.hasAccuracy() || it.accuracy <= MAX_CELL_ACCURACY_METERS)
+            }
+            .maxByOrNull { it.time } ?: return null
+
+        return ResolvedCoord(
+            lat = best.latitude,
+            lng = best.longitude,
+            accuracy = if (best.hasAccuracy()) best.accuracy else 200f,
+            timestamp = best.time
+        )
+    }
+
+    @SuppressLint("MissingPermission")
+    @Suppress("DEPRECATION")
+    private fun triggerRateLimitedWifiScan(now: Long) {
+        if (now - lastWifiScanAtMs < WIFI_SCAN_THROTTLE_MS) return
+        if (!PermissionHelper.hasFineLocationPermission(context)) return
+        val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+        lastWifiScanAtMs = now
+        runCatching { wm.startScan() }
     }
 
     @SuppressLint("MissingPermission")
@@ -383,6 +564,7 @@ class NetworkLocationProvider @Inject constructor(
         if (!PermissionHelper.hasFineLocationPermission(context)) return emptyList()
         val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
             ?: return emptyList()
+        val elapsedMs = SystemClock.elapsedRealtime()
 
         return runCatching {
             wm.scanResults.orEmpty()
@@ -390,10 +572,12 @@ class NetworkLocationProvider @Inject constructor(
                 .sortedByDescending { it.level }
                 .take(10)
                 .map { sr ->
+                    val ageMs = ((elapsedMs * 1_000L - sr.timestamp) / 1_000L).toInt().coerceAtLeast(0)
                     BeaconDbWifiAp(
                         macAddress = sr.BSSID.lowercase(),
                         signalStrength = sr.level,
-                        channel = frequencyToChannel(sr.frequency)
+                        channel = frequencyToChannel(sr.frequency),
+                        age = ageMs
                     )
                 }
         }.getOrDefault(emptyList())
@@ -526,17 +710,30 @@ class NetworkLocationProvider @Inject constructor(
         return runCatching { lm.isProviderEnabled(LocationManager.GPS_PROVIDER) }.getOrDefault(false)
     }
 
+    private fun isOsLocationEnabled(): Boolean {
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return false
+        return runCatching { LocationManagerCompat.isLocationEnabled(lm) }.getOrDefault(false)
+    }
+
     private fun isValidCoord(lat: Double, lng: Double): Boolean =
         lat in -90.0..90.0 && lng in -180.0..180.0 && (lat != 0.0 || lng != 0.0)
 
-    private data class ResolvedCoord(val lat: Double, val lng: Double, val accuracy: Float)
+    private data class ResolvedCoord(
+        val lat: Double,
+        val lng: Double,
+        val accuracy: Float,
+        val timestamp: Long
+    )
 
     companion object {
         private const val REDACTED_MAC = "02:00:00:00:00:00"
-        private const val MAX_FINGERPRINT_LEARN_ACCURACY = 150f
-        private const val MAX_WIFI_OS_ACCURACY = 200f
-        private const val MAX_BEACONDB_WIFI_ACCURACY = 500f
-        private const val MAX_CELL_OS_ACCURACY = 500f
-        private const val MAX_BEACONDB_CELL_ACCURACY = 2000f
+        private const val WIFI_SCAN_THROTTLE_MS = 30_000L
+        private const val TARGET_HIGH_ACCURACY_METERS = 100f
+        private const val MAX_FINGERPRINT_LEARN_ACCURACY = 120f
+        private const val MAX_WIFI_ACCURACY_METERS = 500f
+        private const val MAX_FUSED_FALLBACK_METERS = 500f
+        private const val MAX_CELL_ACCURACY_METERS = 2000f
+        private const val MAX_RECENT_CACHE_AGE_MS = 12 * 60 * 60 * 1000L
+        private const val DEFAULT_IP_ACCURACY_METERS = 15_000f
     }
 }

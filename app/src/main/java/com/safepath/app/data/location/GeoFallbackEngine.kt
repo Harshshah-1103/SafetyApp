@@ -7,6 +7,7 @@ import android.content.IntentFilter
 import android.location.LocationManager
 import android.util.Log
 import androidx.core.content.ContextCompat
+import androidx.core.location.LocationManagerCompat
 import com.safepath.app.domain.location.LocationProvider
 import com.safepath.app.domain.model.LocationPayload
 import com.safepath.app.domain.model.LocationSource
@@ -32,13 +33,14 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Strategy Pattern coordinator implementing SafePath's 100% free Multi-Source Geo-Fallback Engine:
- * 1. **Priority 1 (GPS):** Instant initial fix + 10-second `PRIORITY_HIGH_ACCURACY` updates -> [GpsLocationProvider].
- * 2. **Priority 2 (Wi-Fi):** Free Play Services Balanced -> zero-key BeaconDB Wi-Fi -> offline Room Wi-Fi fingerprints.
- * 3. **Priority 3 (Cell):** Free Play Services Low-Power -> zero-key BeaconDB Cell -> offline Room Cell fingerprints.
- * 4. **Priority 4 (Cached):** Last known GPS / Room accurate coordinate (`CACHED`) to avoid 25 km IP drift.
- *
- * Every fix is persisted to Room first (capping the rolling cache at 100 points) and synced to Firestore.
+ * Strategy Pattern coordinator implementing SafePath's 7-Priority Geo-Fallback Engine:
+ * 1. **GPS:** Instant startup probe + 10s `PRIORITY_HIGH_ACCURACY` (0–50m).
+ * 2. **Fused Network:** Play Services Balanced + OS Network Provider (50–100m target).
+ * 3. **Wi-Fi:** BeaconDB Wi-Fi (`considerIp = false`) + RSSI-weighted local fingerprints (50–100m).
+ * 4. **Cell:** Play Services Low-Power + BeaconDB Cell + local Cell fingerprints.
+ * 5. **Cached:** Recent non-IP cached fix preserving original timestamp and accuracy.
+ * 6. **IP Estimate:** Server-side HTTPS IP geolocation when better sources are unavailable.
+ * 7. **Manual:** User-selected pin directly on the map ([recordManualLocation]).
  */
 @Singleton
 class GeoFallbackEngine @Inject constructor(
@@ -46,6 +48,7 @@ class GeoFallbackEngine @Inject constructor(
     private val gpsProvider: GpsLocationProvider,
     private val networkProvider: NetworkLocationProvider,
     private val connectivityObserver: ConnectivityObserver,
+    private val batteryStatusProvider: BatteryStatusProvider,
     private val locationRepository: LocationRepository,
     private val syncPendingLocationsUseCase: SyncPendingLocationsUseCase
 ) {
@@ -57,6 +60,7 @@ class GeoFallbackEngine @Inject constructor(
     private var engineJob: Job? = null
     private var lastGpsFixTimestamp: Long = 0L
     private var lastCachedUploadTimestamp: Long = 0L
+    private var lastCachedSignature: String? = null
 
     @OptIn(ExperimentalCoroutinesApi::class)
     fun start(scope: CoroutineScope, deviceId: String) {
@@ -83,7 +87,7 @@ class GeoFallbackEngine @Inject constructor(
                     } else if (useGpsStrategy.value) {
                         val elapsed = System.currentTimeMillis() - lastGpsFixTimestamp
                         if (lastGpsFixTimestamp > 0L && elapsed > GPS_TIMEOUT_MS) {
-                            Log.w(TAG, "GPS stalled ${elapsed}ms (>15s); failing over to Wi-Fi/BeaconDB/Fingerprint")
+                            Log.w(TAG, "GPS stalled ${elapsed}ms (>15s); failing over to Fused/Wi-Fi/Cell/Cached/IP")
                             useGpsStrategy.value = false
                         }
                     } else {
@@ -125,19 +129,66 @@ class GeoFallbackEngine @Inject constructor(
         _trackingState.value = TrackingState.Idle
     }
 
+    /**
+     * Priority 7 fallback: Persists and syncs a user-selected manual position from the map
+     * when Location services are completely disabled or indoor GPS/network signals are unavailable.
+     */
+    suspend fun recordManualLocation(deviceId: String, latitude: Double, longitude: Double): Boolean {
+        if (latitude !in -90.0..90.0 || longitude !in -180.0..180.0 || (latitude == 0.0 && longitude == 0.0)) {
+            return false
+        }
+        val payload = LocationPayload(
+            deviceId = deviceId,
+            latitude = latitude,
+            longitude = longitude,
+            accuracy = MANUAL_SELECTION_ACCURACY_METERS,
+            timestamp = System.currentTimeMillis(),
+            source = LocationSource.MANUAL,
+            batteryLevel = batteryStatusProvider.getBatteryPercentage(),
+            gpsEnabled = gpsProvider.isAvailable(),
+            rawNetworkData = emptyList()
+        )
+        val id = locationRepository.recordLocation(payload)
+        val saved = payload.copy(id = id)
+        if (connectivityObserver.isCurrentlyOnline()) {
+            val synced = locationRepository.syncLocationToBackend(saved)
+            updateState(online = synced, pending = if (synced) 0 else 1)
+        } else {
+            _trackingState.value = TrackingState.OfflineQueued(pendingCount = 1)
+        }
+        return true
+    }
+
     private suspend fun handleIncomingFix(payload: LocationPayload) {
         if (payload.latitude == 0.0 && payload.longitude == 0.0) {
             Log.w(TAG, "Ignoring 0.0/0.0 placeholder fix; preserving last valid coordinate")
             return
         }
         val now = System.currentTimeMillis()
-        if (payload.source == LocationSource.CACHED && now - lastCachedUploadTimestamp < CACHED_SYNC_THROTTLE_MS) {
+
+        // Preserve original capture timestamp; insert into Room only once if not already present
+        if (payload.source == LocationSource.CACHED) {
+            locationRepository.recordLocation(payload)
+            val sig = "${payload.latitude},${payload.longitude},${payload.timestamp}"
+            if (sig == lastCachedSignature && now - lastCachedUploadTimestamp < CACHED_SYNC_THROTTLE_MS) {
+                return
+            }
+            lastCachedSignature = sig
+            lastCachedUploadTimestamp = now
+            if (connectivityObserver.isCurrentlyOnline()) {
+                val synced = locationRepository.syncLocationToBackend(payload)
+                updateState(online = synced, pending = if (synced) 0 else 1)
+            }
             return
         }
-        if (currentStrategy === gpsProvider) lastGpsFixTimestamp = now
-        if (payload.source == LocationSource.CACHED) lastCachedUploadTimestamp = now
 
-        if (payload.accuracy <= 150f && (payload.source == LocationSource.GPS || payload.source == LocationSource.WIFI)) {
+        if (currentStrategy === gpsProvider && payload.source == LocationSource.GPS) {
+            lastGpsFixTimestamp = now
+        }
+
+        if (payload.accuracy <= 100f &&
+            (payload.source == LocationSource.GPS || payload.source == LocationSource.FUSED || payload.source == LocationSource.WIFI)
+        ) {
             networkProvider.recordFingerprintsForFix(payload.latitude, payload.longitude, payload.accuracy)
         }
 
@@ -156,9 +207,16 @@ class GeoFallbackEngine @Inject constructor(
         _trackingState.value = when {
             !online -> TrackingState.OfflineQueued(pending)
             currentStrategy === gpsProvider -> TrackingState.GpsActive
-            else -> TrackingState.NetworkFallback(
-                if (gpsProvider.isAvailable()) "Wi-Fi / Cell Fallback" else "GPS Off (Fallback)"
-            )
+            else -> {
+                val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+                val osLocationOn = lm != null && runCatching { LocationManagerCompat.isLocationEnabled(lm) }.getOrDefault(false)
+                val reason = when {
+                    !osLocationOn -> "Location Off (Cached / IP / Manual)"
+                    gpsProvider.isAvailable() -> "Fused / Wi-Fi / Cell Fallback"
+                    else -> "GPS Off (Fused / Wi-Fi / Cell)"
+                }
+                TrackingState.NetworkFallback(reason)
+            }
         }
     }
 
@@ -185,5 +243,6 @@ class GeoFallbackEngine @Inject constructor(
         private const val GPS_TIMEOUT_MS = 15_000L
         private const val EVAL_INTERVAL_MS = 5_000L
         private const val CACHED_SYNC_THROTTLE_MS = 60_000L
+        private const val MANUAL_SELECTION_ACCURACY_METERS = 25f
     }
 }

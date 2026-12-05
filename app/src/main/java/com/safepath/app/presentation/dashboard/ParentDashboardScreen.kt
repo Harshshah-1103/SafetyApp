@@ -16,10 +16,13 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudQueue
+import androidx.compose.material.icons.rounded.EditLocationAlt
 import androidx.compose.material.icons.rounded.GpsFixed
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.LinkOff
+import androidx.compose.material.icons.rounded.MyLocation
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Wifi
@@ -176,7 +179,10 @@ fun ParentDashboardScreen(
             item {
                 LiveTrackingMap(
                     latestLocation = state.latestLocation,
-                    history = state.historyLast24h
+                    history = state.historyLast24h,
+                    onSelectManualLocation = if (!state.isViewingRemoteDevice) {
+                        viewModel::setManualLocation
+                    } else null
                 )
             }
 
@@ -230,9 +236,23 @@ private fun HistoryRow(item: LocationPayload) {
     val timeFormatter = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
     val sourceIcon = when (item.source) {
         LocationSource.GPS -> Icons.Rounded.GpsFixed
+        LocationSource.FUSED -> Icons.Rounded.MyLocation
         LocationSource.WIFI -> Icons.Rounded.Wifi
         LocationSource.CELL -> Icons.Rounded.SignalCellularAlt
         LocationSource.CACHED -> Icons.Rounded.History
+        LocationSource.IP -> Icons.Rounded.Public
+        LocationSource.MANUAL -> Icons.Rounded.EditLocationAlt
+    }
+    val accuracyText = if (item.accuracy >= 1000f) {
+        String.format(Locale.US, "±%.1fkm", item.accuracy / 1000f)
+    } else {
+        "±${item.accuracy.toInt()}m"
+    }
+    val sourceLabel = when (item.source) {
+        LocationSource.CACHED -> "CACHED (old)"
+        LocationSource.IP -> "IP ESTIMATE"
+        LocationSource.MANUAL -> "MANUAL"
+        else -> item.source.name
     }
     Card(Modifier.fillMaxWidth()) {
         Row(
@@ -260,7 +280,7 @@ private fun HistoryRow(item: LocationPayload) {
                         )
                     )
                     Text(
-                        text = "${timeFormatter.format(Date(item.timestamp))} • ${item.source.name} • ±${item.accuracy.toInt()}m • ${item.batteryLevel}%",
+                        text = "${timeFormatter.format(Date(item.timestamp))} • $sourceLabel • $accuracyText • ${item.batteryLevel}%",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

@@ -212,9 +212,10 @@ export function LiveParentView() {
 
       {user && profile && (() => {
         const hasValidProfileCoords = profile.latitude !== 0 || profile.longitude !== 0;
-        const accurateHistoryFix = history.find((h) => h.accuracy <= 250);
+        const accurateHistoryFix = history.find((h) => h.source !== 'IP' && h.accuracy <= 1000);
         const preferAccurateHistory =
-          (!hasValidProfileCoords || profile.accuracy >= 1000) && accurateHistoryFix != null;
+          (!hasValidProfileCoords || profile.source === 'IP' || profile.accuracy >= 1000) &&
+          accurateHistoryFix != null;
         const fallbackFix = preferAccurateHistory
           ? accurateHistoryFix
           : !hasValidProfileCoords && history.length > 0

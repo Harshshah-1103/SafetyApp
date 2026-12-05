@@ -32,7 +32,7 @@ service cloud.firestore {
     }
 
     function isValidSource(source) {
-      return source is string && source in ['GPS', 'WIFI', 'CELL', 'CACHED'];
+      return source is string && source in ['GPS', 'FUSED', 'WIFI', 'CELL', 'CACHED', 'IP', 'MANUAL'];
     }
 
     function isValidDeviceProfile(data, pathDeviceId) {

@@ -230,7 +230,7 @@ export default function App() {
                     <span aria-hidden="true">·</span>
                     <span>{totalLines.toLocaleString()} lines</span>
                     <span aria-hidden="true">·</span>
-                    <span>GPS &gt; Wi-Fi / BeaconDB &gt; Cell &gt; Cached</span>
+                    <span>GPS &gt; Fused &gt; Wi-Fi &gt; Cell &gt; Cached &gt; IP &gt; Manual</span>
                     <span aria-hidden="true">·</span>
                     <span>100-Point Room Queue + Free Firestore Sync</span>
                   </div>

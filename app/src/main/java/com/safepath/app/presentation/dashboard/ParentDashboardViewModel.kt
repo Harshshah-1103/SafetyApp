@@ -43,7 +43,7 @@ class ParentDashboardViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val locationRepository: LocationRepository,
     private val preferencesRepository: DevicePreferencesRepository,
-    geoFallbackEngine: GeoFallbackEngine,
+    private val geoFallbackEngine: GeoFallbackEngine,
     connectivityObserver: ConnectivityObserver,
     private val batteryStatusProvider: BatteryStatusProvider,
     private val syncPendingLocationsUseCase: SyncPendingLocationsUseCase
@@ -90,7 +90,9 @@ class ParentDashboardViewModel @Inject constructor(
         remoteHealthFlow,
         localTelemetryFlow
     ) { (ownId, targetId, isRemote), history, remoteHealth, local ->
-        val latest = history.firstOrNull { it.accuracy <= 250f } ?: history.firstOrNull()
+        val latest = history.firstOrNull {
+            it.source != LocationSource.IP && it.accuracy <= 1000f
+        } ?: history.firstOrNull()
         val health = if (isRemote) {
             remoteHealth ?: DeviceHealth(
                 deviceId = targetId,
@@ -137,6 +139,13 @@ class ParentDashboardViewModel @Inject constructor(
     fun clearLinkedDevice() {
         viewModelScope.launch {
             preferencesRepository.setPairedChildDeviceId("")
+        }
+    }
+
+    fun setManualLocation(latitude: Double, longitude: Double) {
+        viewModelScope.launch {
+            val ownId = preferencesRepository.getOrGenerateDeviceId()
+            geoFallbackEngine.recordManualLocation(ownId, latitude, longitude)
         }
     }
 
