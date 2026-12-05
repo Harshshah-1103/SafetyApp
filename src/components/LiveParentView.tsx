@@ -104,10 +104,12 @@ export function LiveParentView() {
     const unsubHistory = onSnapshot(
       locQuery,
       (snap) => {
-        const items: RemoteFix[] = snap.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<RemoteFix, 'id'>),
-        }));
+        const items: RemoteFix[] = snap.docs
+          .map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<RemoteFix, 'id'>),
+          }))
+          .filter((item) => item.latitude !== 0 || item.longitude !== 0);
         setHistory(items);
       },
       (err) => {
@@ -208,7 +210,14 @@ export function LiveParentView() {
         </div>
       )}
 
-      {user && profile && (
+      {user && profile && (() => {
+        const hasValidProfileCoords = profile.latitude !== 0 || profile.longitude !== 0;
+        const fallbackFix = !hasValidProfileCoords && history.length > 0 ? history[0] : null;
+        const displayLat = fallbackFix ? fallbackFix.latitude : profile.latitude;
+        const displayLng = fallbackFix ? fallbackFix.longitude : profile.longitude;
+        const displayAccuracy = fallbackFix ? fallbackFix.accuracy : profile.accuracy;
+
+        return (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
             <div className="flex items-center justify-between">
@@ -223,12 +232,14 @@ export function LiveParentView() {
               <div className="py-2.5 flex justify-between">
                 <dt className="text-slate-500">Coordinates</dt>
                 <dd className="font-mono tabular-nums text-slate-900">
-                  {profile.latitude.toFixed(5)}, {profile.longitude.toFixed(5)}
+                  {displayLat === 0 && displayLng === 0
+                    ? 'Awaiting valid fix'
+                    : `${displayLat.toFixed(5)}, ${displayLng.toFixed(5)}`}
                 </dd>
               </div>
               <div className="py-2.5 flex justify-between">
                 <dt className="text-slate-500">Accuracy</dt>
-                <dd className="tabular-nums text-slate-900">±{Math.round(profile.accuracy)}m</dd>
+                <dd className="tabular-nums text-slate-900">±{Math.round(displayAccuracy)}m</dd>
               </div>
               <div className="py-2.5 flex justify-between">
                 <dt className="text-slate-500">Active Source</dt>
@@ -244,7 +255,7 @@ export function LiveParentView() {
               </div>
             </dl>
             <a
-              href={`https://maps.google.com/?q=${profile.latitude},${profile.longitude}`}
+              href={`https://maps.google.com/?q=${displayLat},${displayLng}`}
               target="_blank"
               rel="noreferrer"
               className="inline-flex items-center justify-center gap-2 w-full px-4 py-2 text-xs font-semibold text-teal-800 bg-teal-50 hover:bg-teal-100 rounded-lg transition-colors"
@@ -301,7 +312,8 @@ export function LiveParentView() {
             )}
           </div>
         </div>
-      )}
+        );
+      })()}
     </section>
   );
 }

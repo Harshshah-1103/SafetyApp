@@ -117,6 +117,10 @@ class GeoFallbackEngine @Inject constructor(
     }
 
     private suspend fun handleIncomingFix(payload: LocationPayload) {
+        if (payload.latitude == 0.0 && payload.longitude == 0.0) {
+            Log.w(TAG, "Ignoring 0.0/0.0 placeholder fix; preserving last valid coordinate")
+            return
+        }
         if (currentStrategy === gpsProvider) lastGpsFixTimestamp = System.currentTimeMillis()
         val id = locationRepository.recordLocation(payload)
         val saved = payload.copy(id = id)

@@ -55,6 +55,7 @@ class GpsLocationProvider @Inject constructor(
         val callback = object : LocationCallback() {
             override fun onLocationResult(result: LocationResult) {
                 val loc = result.lastLocation ?: return
+                if (loc.latitude == 0.0 && loc.longitude == 0.0) return
                 trySend(
                     LocationPayload(
                         deviceId = deviceId,

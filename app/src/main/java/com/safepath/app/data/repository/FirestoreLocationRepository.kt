@@ -60,6 +60,12 @@ class FirestoreLocationRepository @Inject constructor(
         locationDao.insert(payload.toEntity())
 
     override suspend fun syncLocationToBackend(payload: LocationPayload): Boolean {
+        if (payload.latitude == 0.0 && payload.longitude == 0.0) {
+            if (payload.id > 0L) {
+                locationDao.markSynced(listOf(payload.id))
+            }
+            return true
+        }
         val uid = ensureSignedInUid() ?: return false
         if (!DEVICE_ID_REGEX.matches(payload.deviceId)) return false
 
@@ -249,6 +255,7 @@ class FirestoreLocationRepository @Inject constructor(
                 val list = snapshot?.documents.orEmpty().mapIndexedNotNull { idx, doc ->
                     val lat = doc.getDouble("latitude") ?: return@mapIndexedNotNull null
                     val lng = doc.getDouble("longitude") ?: return@mapIndexedNotNull null
+                    if (lat == 0.0 && lng == 0.0) return@mapIndexedNotNull null
                     val accuracy = (doc.getDouble("accuracy") ?: 0.0).toFloat()
                     val ts = doc.getLong("timestamp") ?: return@mapIndexedNotNull null
                     if (ts < sinceMillis) return@mapIndexedNotNull null
