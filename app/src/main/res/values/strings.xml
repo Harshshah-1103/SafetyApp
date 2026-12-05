@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">SafePath</string>
+    <string name="notification_channel_name">Safety Net Status</string>
+    <string name="notification_channel_description">Low-priority persistent indicator while SafePath is active.</string>
+    <string name="notification_active_title">SafePath Active</string>
+    <string name="notification_active_body">Background safety net is running.</string>
+    <string name="shortcut_dashboard_short">Dashboard</string>
+    <string name="shortcut_dashboard_long">Open SafePath Parent Dashboard</string>
+</resources>

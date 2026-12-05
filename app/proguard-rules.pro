@@ -1,0 +1,2 @@
+-keepattributes Signature,*Annotation*
+-keep class com.safepath.app.data.remote.dto.** { *; }

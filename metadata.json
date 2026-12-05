@@ -1,6 +1,6 @@
 {
-  "name": "",
-  "description": "",
+  "name": "SafePath",
+  "description": "Production-grade Android parental location-sharing codebase with Geo-Fallback engine, resilient Foreground Service, and GitHub Actions APK workflow.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

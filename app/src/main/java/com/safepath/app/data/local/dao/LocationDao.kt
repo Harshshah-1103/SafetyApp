@@ -1,0 +1,32 @@
+package com.safepath.app.data.local.dao
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import com.safepath.app.data.local.entity.LocationEntity
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface LocationDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entity: LocationEntity): Long
+
+    @Query("SELECT * FROM locations WHERE is_synced = 0 ORDER BY timestamp ASC")
+    suspend fun getUnsyncedLocations(): List<LocationEntity>
+
+    @Query("UPDATE locations SET is_synced = 1 WHERE id IN (:ids)")
+    suspend fun markSynced(ids: List<Long>)
+
+    @Query("SELECT * FROM locations WHERE timestamp >= :sinceMillis ORDER BY timestamp DESC")
+    fun observeSince(sinceMillis: Long): Flow<List<LocationEntity>>
+
+    @Query("SELECT * FROM locations ORDER BY timestamp DESC LIMIT 1")
+    fun observeLatest(): Flow<LocationEntity?>
+
+    @Query("SELECT COUNT(*) FROM locations WHERE is_synced = 0")
+    fun observePendingCount(): Flow<Int>
+
+    @Query("DELETE FROM locations WHERE timestamp < :cutoffMillis AND is_synced = 1")
+    suspend fun deleteSyncedOlderThan(cutoffMillis: Long)
+}
