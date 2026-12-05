@@ -8,6 +8,7 @@ import android.location.LocationManager
 import android.util.Log
 import com.safepath.app.domain.location.LocationProvider
 import com.safepath.app.domain.model.LocationPayload
+import com.safepath.app.domain.model.LocationSource
 import com.safepath.app.domain.model.TrackingState
 import com.safepath.app.domain.repository.LocationRepository
 import com.safepath.app.domain.usecase.SyncPendingLocationsUseCase
@@ -54,6 +55,7 @@ class GeoFallbackEngine @Inject constructor(
     private var currentStrategy: LocationProvider = gpsProvider
     private var engineJob: Job? = null
     private var lastGpsFixTimestamp: Long = 0L
+    private var lastCachedUploadTimestamp: Long = 0L
 
     @OptIn(ExperimentalCoroutinesApi::class)
     fun start(scope: CoroutineScope, deviceId: String) {
@@ -124,7 +126,13 @@ class GeoFallbackEngine @Inject constructor(
             Log.w(TAG, "Ignoring 0.0/0.0 placeholder fix; preserving last valid coordinate")
             return
         }
-        if (currentStrategy === gpsProvider) lastGpsFixTimestamp = System.currentTimeMillis()
+        val now = System.currentTimeMillis()
+        if (payload.source == LocationSource.CACHED && now - lastCachedUploadTimestamp < CACHED_SYNC_THROTTLE_MS) {
+            return
+        }
+        if (currentStrategy === gpsProvider) lastGpsFixTimestamp = now
+        if (payload.source == LocationSource.CACHED) lastCachedUploadTimestamp = now
+
         val id = locationRepository.recordLocation(payload)
         val saved = payload.copy(id = id)
 
@@ -163,5 +171,6 @@ class GeoFallbackEngine @Inject constructor(
         const val FALLBACK_INTERVAL_MS = 20_000L
         private const val GPS_TIMEOUT_MS = 60_000L
         private const val EVAL_INTERVAL_MS = 10_000L
+        private const val CACHED_SYNC_THROTTLE_MS = 60_000L
     }
 }

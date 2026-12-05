@@ -78,13 +78,9 @@ export default function App() {
   );
   const [copied, setCopied] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
 
   useEffect(() => {
     testConnection();
-    const onQuotaExceeded = () => setGmpQuotaExceeded(true);
-    window.addEventListener('gmp-quota-exceeded', onQuotaExceeded);
-    return () => window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
   }, []);
 
   const filteredFiles = useMemo(() => {
@@ -146,22 +142,6 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
-      {gmpQuotaExceeded && (
-        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
-          <span>
-            Google Maps Platform quota reached. If you are the app owner, visit{' '}
-            <a
-              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="underline font-semibold text-amber-950 hover:text-amber-800"
-            >
-              maps developer site
-            </a>{' '}
-            for instructions to update your account.
-          </span>
-        </div>
-      )}
       <header className="bg-white border-b border-slate-200 px-4 lg:px-8 py-3.5">
         <div className="max-w-[1440px] mx-auto flex items-center justify-between gap-8">
           <a
@@ -250,9 +230,9 @@ export default function App() {
                     <span aria-hidden="true">·</span>
                     <span>{totalLines.toLocaleString()} lines</span>
                     <span aria-hidden="true">·</span>
-                    <span>GPS &gt; Wi-Fi API (50m) &gt; Cell API (300m) &gt; Cached</span>
+                    <span>GPS &gt; Free Play Services Wi-Fi/Cell &gt; Cached</span>
                     <span aria-hidden="true">·</span>
-                    <span>100-Point Room Queue + Firestore</span>
+                    <span>100-Point Room Queue + Free Firestore Sync</span>
                   </div>
                 </div>
 
