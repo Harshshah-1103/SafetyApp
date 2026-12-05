@@ -17,18 +17,27 @@ import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.GpsFixed
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
@@ -51,6 +60,13 @@ fun ParentDashboardScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val health = state.deviceHealth
+    var childCodeInput by remember { mutableStateOf("") }
+
+    LaunchedEffect(state.linkedChildDeviceId) {
+        if (state.linkedChildDeviceId.isNotBlank() && childCodeInput.isBlank()) {
+            childCodeInput = state.linkedChildDeviceId
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -63,12 +79,15 @@ fun ParentDashboardScreen(
                 title = {
                     Column {
                         Text("Parent Dashboard", fontWeight = FontWeight.SemiBold)
-                        if (health.deviceId.isNotBlank()) {
-                            Text(
-                                text = health.deviceId,
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace)
-                            )
+                        val subtitle = if (state.isViewingRemoteDevice) {
+                            "Tracking Child: ${state.linkedChildDeviceId}"
+                        } else {
+                            "This Device: ${state.ownDeviceId}"
                         }
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace)
+                        )
                     }
                 },
                 actions = {
@@ -86,6 +105,70 @@ fun ParentDashboardScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            item {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "Link Child Phone",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = childCodeInput,
+                                onValueChange = { childCodeInput = it.uppercase() },
+                                placeholder = { Text("SP-XXXX-XXXX") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                onClick = { viewModel.linkChildDevice(childCodeInput) },
+                                enabled = childCodeInput.trim().length >= 12
+                            ) {
+                                Icon(Icons.Rounded.Link, null)
+                                Spacer(Modifier.width(4.dp))
+                                Text("Link")
+                            }
+                        }
+                        if (state.isViewingRemoteDevice) {
+                            OutlinedButton(
+                                onClick = {
+                                    childCodeInput = ""
+                                    viewModel.clearLinkedDevice()
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Rounded.LinkOff, null)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Switch Back to Local Device")
+                            }
+                        }
+                    }
+                }
+            }
+
+            state.cloudSyncError?.let { errorMsg ->
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.errorContainer
+                        )
+                    ) {
+                        Text(
+                            text = errorMsg,
+                            modifier = Modifier.padding(14.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    }
+                }
+            }
+
             item {
                 LiveTrackingMap(
                     latestLocation = state.latestLocation,
@@ -110,7 +193,7 @@ fun ParentDashboardScreen(
                             }
                             Text(
                                 text = when (val ts = health.trackingState) {
-                                    TrackingState.Idle -> "Paused"
+                                    TrackingState.Idle -> if (state.isViewingRemoteDevice) "Awaiting child" else "Paused"
                                     TrackingState.GpsActive -> "GPS Active"
                                     is TrackingState.NetworkFallback -> ts.reason
                                     is TrackingState.OfflineQueued -> "Offline (${health.pendingSyncCount} queued)"

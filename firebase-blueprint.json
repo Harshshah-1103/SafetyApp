@@ -1,0 +1,155 @@
+{
+  "entities": {
+    "DeviceProfile": {
+      "title": "DeviceProfile",
+      "description": "Live health and latest location state for a paired SafePath child device.",
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "pattern": "^SP-[A-Z0-9]{4}-[A-Z0-9]{4}$",
+          "minLength": 12,
+          "maxLength": 16,
+          "description": "Unique SafePath pairing identifier."
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the child device publisher."
+        },
+        "latitude": {
+          "type": "number",
+          "description": "Latest WGS84 latitude."
+        },
+        "longitude": {
+          "type": "number",
+          "description": "Latest WGS84 longitude."
+        },
+        "accuracy": {
+          "type": "number",
+          "description": "Horizontal accuracy radius in meters."
+        },
+        "source": {
+          "type": "string",
+          "enum": ["GPS", "WIFI", "CELL"],
+          "description": "Active Geo-Fallback source strategy."
+        },
+        "batteryLevel": {
+          "type": "number",
+          "description": "Child device battery percentage (0-100)."
+        },
+        "isGpsEnabled": {
+          "type": "boolean",
+          "description": "Whether GPS hardware provider is enabled."
+        },
+        "isTrackingActive": {
+          "type": "boolean",
+          "description": "Whether LocationTrackerService is actively running."
+        },
+        "signalCount": {
+          "type": "number",
+          "description": "Count of surrounding Wi-Fi BSSID / Cell ID signals."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of initial registration."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest update."
+        }
+      },
+      "required": [
+        "deviceId",
+        "ownerUid",
+        "latitude",
+        "longitude",
+        "accuracy",
+        "source",
+        "batteryLevel",
+        "isGpsEnabled",
+        "isTrackingActive",
+        "signalCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DeviceLocation": {
+      "title": "DeviceLocation",
+      "description": "Immutable telemetry fix recorded by a SafePath child device.",
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "pattern": "^SP-[A-Z0-9]{4}-[A-Z0-9]{4}$",
+          "minLength": 12,
+          "maxLength": 16,
+          "description": "Parent device identifier."
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the publishing child device."
+        },
+        "latitude": {
+          "type": "number",
+          "description": "WGS84 latitude."
+        },
+        "longitude": {
+          "type": "number",
+          "description": "WGS84 longitude."
+        },
+        "accuracy": {
+          "type": "number",
+          "description": "Accuracy in meters."
+        },
+        "timestamp": {
+          "type": "number",
+          "description": "Client capture epoch milliseconds."
+        },
+        "source": {
+          "type": "string",
+          "enum": ["GPS", "WIFI", "CELL"],
+          "description": "Geo-Fallback provider source."
+        },
+        "batteryLevel": {
+          "type": "number",
+          "description": "Battery percentage at fix time."
+        },
+        "rawNetworkData": {
+          "type": "array",
+          "description": "Bounded list of Wi-Fi BSSID / Cell ID signals."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server ingestion timestamp."
+        }
+      },
+      "required": [
+        "deviceId",
+        "ownerUid",
+        "latitude",
+        "longitude",
+        "accuracy",
+        "timestamp",
+        "source",
+        "batteryLevel",
+        "rawNetworkData",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/DeviceProfile" },
+      "description": "Live device profile and latest telemetry state keyed by pairing ID."
+    },
+    "/devices/{deviceId}/locations/{locationId}": {
+      "schema": { "$ref": "#/entities/DeviceLocation" },
+      "description": "Time-ordered telemetry history subcollection for a paired device."
+    }
+  }
+}

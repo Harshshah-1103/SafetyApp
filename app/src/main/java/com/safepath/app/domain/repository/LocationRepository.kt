@@ -1,5 +1,6 @@
 package com.safepath.app.domain.repository
 
+import com.safepath.app.domain.model.DeviceHealth
 import com.safepath.app.domain.model.LocationPayload
 import kotlinx.coroutines.flow.Flow
 
@@ -11,4 +12,9 @@ interface LocationRepository {
     fun observeLatestLocation(): Flow<LocationPayload?>
     fun observePendingCount(): Flow<Int>
     suspend fun pruneOlderThan(cutoffMillis: Long)
+
+    // Real-time Firestore cross-device observation for Parent Dashboard
+    fun observeRemoteDeviceHealth(childDeviceId: String): Flow<DeviceHealth?>
+    fun observeRemoteLast24Hours(childDeviceId: String): Flow<List<LocationPayload>>
+    val cloudSyncErrorFlow: Flow<String?>
 }

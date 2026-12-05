@@ -1,0 +1,131 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDeviceId(deviceId) {
+      return deviceId is string &&
+        deviceId.size() >= 12 &&
+        deviceId.size() <= 16 &&
+        deviceId.matches('^SP-[A-Z0-9]{4}-[A-Z0-9]{4}$');
+    }
+
+    function isValidSource(source) {
+      return source is string && source in ['GPS', 'WIFI', 'CELL'];
+    }
+
+    function isValidDeviceProfile(data, pathDeviceId) {
+      return data.keys().hasAll([
+          'deviceId', 'ownerUid', 'latitude', 'longitude', 'accuracy',
+          'source', 'batteryLevel', 'isGpsEnabled', 'isTrackingActive',
+          'signalCount', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'deviceId', 'ownerUid', 'latitude', 'longitude', 'accuracy',
+          'source', 'batteryLevel', 'isGpsEnabled', 'isTrackingActive',
+          'signalCount', 'createdAt', 'updatedAt'
+        ]) &&
+        data.deviceId == pathDeviceId &&
+        isValidDeviceId(data.deviceId) &&
+        data.ownerUid is string && data.ownerUid.size() > 0 && data.ownerUid.size() <= 128 &&
+        data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
+        data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
+        data.accuracy is number && data.accuracy >= 0 && data.accuracy <= 100000 &&
+        isValidSource(data.source) &&
+        data.batteryLevel is number && data.batteryLevel >= 0 && data.batteryLevel <= 100 &&
+        data.isGpsEnabled is bool &&
+        data.isTrackingActive is bool &&
+        data.signalCount is number && data.signalCount >= 0 && data.signalCount <= 50 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDeviceLocation(data, pathDeviceId) {
+      return data.keys().hasAll([
+          'deviceId', 'ownerUid', 'latitude', 'longitude', 'accuracy',
+          'timestamp', 'source', 'batteryLevel', 'rawNetworkData', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'deviceId', 'ownerUid', 'latitude', 'longitude', 'accuracy',
+          'timestamp', 'source', 'batteryLevel', 'rawNetworkData', 'createdAt'
+        ]) &&
+        data.deviceId == pathDeviceId &&
+        isValidDeviceId(data.deviceId) &&
+        data.ownerUid is string && data.ownerUid.size() > 0 && data.ownerUid.size() <= 128 &&
+        data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
+        data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
+        data.accuracy is number && data.accuracy >= 0 && data.accuracy <= 100000 &&
+        data.timestamp is number && data.timestamp > 0 &&
+        isValidSource(data.source) &&
+        data.batteryLevel is number && data.batteryLevel >= 0 && data.batteryLevel <= 100 &&
+        data.rawNetworkData is list && data.rawNetworkData.size() <= 20 &&
+        (data.rawNetworkData.size() == 0 || data.rawNetworkData[0] is map) &&
+        data.createdAt is timestamp;
+    }
+
+    match /devices/{deviceId} {
+      // Exact device lookup by pairing code; global enumeration is strictly forbidden
+      allow get: if isSignedIn() && isValidDeviceId(deviceId);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+        isValidDeviceId(deviceId) &&
+        isValidDeviceProfile(incoming(), deviceId) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() &&
+        isValidDeviceId(deviceId) &&
+        isValidDeviceProfile(incoming(), deviceId) &&
+        existing().ownerUid == request.auth.uid &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().deviceId == existing().deviceId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'latitude', 'longitude', 'accuracy', 'source', 'batteryLevel',
+          'isGpsEnabled', 'isTrackingActive', 'signalCount', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+
+      match /locations/{locationId} {
+        allow get: if isSignedIn() && isValidDeviceId(deviceId) && isValidId(locationId);
+        allow list: if isSignedIn() && isValidDeviceId(deviceId);
+
+        allow create: if isSignedIn() &&
+          isValidDeviceId(deviceId) &&
+          isValidId(locationId) &&
+          isValidDeviceLocation(incoming(), deviceId) &&
+          incoming().ownerUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/devices/$(deviceId)) &&
+          get(/databases/$(database)/documents/devices/$(deviceId)).data.ownerUid == request.auth.uid;
+
+        allow update, delete: if false;
+      }
+    }
+  }
+}

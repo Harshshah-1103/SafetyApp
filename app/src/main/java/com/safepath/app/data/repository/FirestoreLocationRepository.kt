@@ -1,0 +1,298 @@
+package com.safepath.app.data.repository
+
+import android.content.Context
+import android.location.LocationManager
+import android.util.Log
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Query
+import com.safepath.app.data.local.dao.LocationDao
+import com.safepath.app.data.local.entity.toDomain
+import com.safepath.app.data.local.entity.toEntity
+import com.safepath.app.domain.model.DeviceHealth
+import com.safepath.app.domain.model.LocationPayload
+import com.safepath.app.domain.model.LocationSource
+import com.safepath.app.domain.model.RawNetworkSignal
+import com.safepath.app.domain.model.TrackingState
+import com.safepath.app.domain.repository.LocationRepository
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Offline-first repository combining Room DB write-ahead caching with real-time
+ * Cloud Firestore synchronization across Child and Parent devices.
+ */
+@Singleton
+class FirestoreLocationRepository @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val locationDao: LocationDao,
+    private val firestore: FirebaseFirestore,
+    private val auth: FirebaseAuth
+) : LocationRepository {
+
+    private val _cloudSyncErrorFlow = MutableStateFlow<String?>(null)
+    override val cloudSyncErrorFlow: Flow<String?> = _cloudSyncErrorFlow.asStateFlow()
+
+    private suspend fun ensureSignedInUid(): String? {
+        auth.currentUser?.uid?.let { return it }
+        return try {
+            val uid = auth.signInAnonymously().await().user?.uid
+            _cloudSyncErrorFlow.value = null
+            uid
+        } catch (e: Exception) {
+            Log.e(TAG, "Firebase auth failed: ${e.message}")
+            _cloudSyncErrorFlow.value =
+                "Enable Anonymous Sign-In in Firebase Console to sync across phones (${e.localizedMessage ?: "Auth unavailable"})."
+            null
+        }
+    }
+
+    override suspend fun recordLocation(payload: LocationPayload): Long =
+        locationDao.insert(payload.toEntity())
+
+    override suspend fun syncLocationToBackend(payload: LocationPayload): Boolean {
+        val uid = ensureSignedInUid() ?: return false
+        if (!DEVICE_ID_REGEX.matches(payload.deviceId)) return false
+
+        return try {
+            val deviceRef = firestore.collection(COLLECTION_DEVICES).document(payload.deviceId)
+            val existing = deviceRef.get().await()
+
+            val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+            val gpsEnabled = lm?.isProviderEnabled(LocationManager.GPS_PROVIDER) == true
+
+            if (!existing.exists()) {
+                val createMap = hashMapOf<String, Any>(
+                    "deviceId" to payload.deviceId,
+                    "ownerUid" to uid,
+                    "latitude" to payload.latitude,
+                    "longitude" to payload.longitude,
+                    "accuracy" to payload.accuracy.toDouble(),
+                    "source" to payload.source.name,
+                    "batteryLevel" to payload.batteryLevel,
+                    "isGpsEnabled" to gpsEnabled,
+                    "isTrackingActive" to true,
+                    "signalCount" to payload.rawNetworkData.size.coerceAtMost(50),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                deviceRef.set(createMap).await()
+            } else if (existing.getString("ownerUid") == uid) {
+                val updateMap = hashMapOf<String, Any>(
+                    "latitude" to payload.latitude,
+                    "longitude" to payload.longitude,
+                    "accuracy" to payload.accuracy.toDouble(),
+                    "source" to payload.source.name,
+                    "batteryLevel" to payload.batteryLevel,
+                    "isGpsEnabled" to gpsEnabled,
+                    "isTrackingActive" to true,
+                    "signalCount" to payload.rawNetworkData.size.coerceAtMost(50),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                deviceRef.update(updateMap).await()
+            }
+
+            val locDocId = "fix_${payload.timestamp}_${payload.id.coerceAtLeast(0L)}"
+            val signals = payload.rawNetworkData.take(20).map { sig ->
+                hashMapOf(
+                    "type" to sig.type.name,
+                    "identifier" to sig.identifier,
+                    "signalStrengthDbm" to sig.signalStrengthDbm,
+                    "metadata" to sig.metadata
+                )
+            }
+            val locMap = hashMapOf<String, Any>(
+                "deviceId" to payload.deviceId,
+                "ownerUid" to uid,
+                "latitude" to payload.latitude,
+                "longitude" to payload.longitude,
+                "accuracy" to payload.accuracy.toDouble(),
+                "timestamp" to payload.timestamp,
+                "source" to payload.source.name,
+                "batteryLevel" to payload.batteryLevel,
+                "rawNetworkData" to signals,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            deviceRef.collection(SUBCOLLECTION_LOCATIONS).document(locDocId).set(locMap).await()
+
+            if (payload.id > 0L) {
+                locationDao.markSynced(listOf(payload.id))
+            }
+            _cloudSyncErrorFlow.value = null
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "Firestore sync failed; retained in Room queue: ${e.message}")
+            _cloudSyncErrorFlow.value = e.localizedMessage
+            false
+        }
+    }
+
+    override suspend fun syncAllPending(): Int {
+        val pending = locationDao.getUnsyncedLocations()
+        if (pending.isEmpty()) return 0
+
+        var syncedCount = 0
+        for (entity in pending) {
+            if (syncLocationToBackend(entity.toDomain())) {
+                syncedCount += 1
+            } else {
+                break
+            }
+        }
+        return syncedCount
+    }
+
+    override fun observeLast24Hours(nowMillis: Long): Flow<List<LocationPayload>> {
+        val since = nowMillis - 24 * 60 * 60 * 1000L
+        return locationDao.observeSince(since).map { list -> list.map { it.toDomain() } }
+    }
+
+    override fun observeLatestLocation(): Flow<LocationPayload?> =
+        locationDao.observeLatest().map { it?.toDomain() }
+
+    override fun observePendingCount(): Flow<Int> = locationDao.observePendingCount()
+
+    override suspend fun pruneOlderThan(cutoffMillis: Long) {
+        locationDao.deleteSyncedOlderThan(cutoffMillis)
+    }
+
+    override fun observeRemoteDeviceHealth(childDeviceId: String): Flow<DeviceHealth?> = callbackFlow {
+        val cleanId = childDeviceId.trim().uppercase()
+        if (!DEVICE_ID_REGEX.matches(cleanId)) {
+            trySend(null)
+            close()
+            return@callbackFlow
+        }
+
+        if (ensureSignedInUid() == null) {
+            trySend(null)
+            close()
+            return@callbackFlow
+        }
+
+        val registration = firestore.collection(COLLECTION_DEVICES)
+            .document(cleanId)
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    _cloudSyncErrorFlow.value = error.localizedMessage
+                    trySend(null)
+                    return@addSnapshotListener
+                }
+                if (snapshot == null || !snapshot.exists()) {
+                    trySend(null)
+                    return@addSnapshotListener
+                }
+                val sourceStr = snapshot.getString("source") ?: LocationSource.GPS.name
+                val source = runCatching { LocationSource.valueOf(sourceStr) }
+                    .getOrDefault(LocationSource.GPS)
+                val isGps = snapshot.getBoolean("isGpsEnabled") ?: false
+                val isActive = snapshot.getBoolean("isTrackingActive") ?: false
+                val trackingState = when {
+                    !isActive -> TrackingState.Idle
+                    source == LocationSource.GPS -> TrackingState.GpsActive
+                    else -> TrackingState.NetworkFallback(if (isGps) "Weak GPS lock" else "GPS disabled")
+                }
+
+                trySend(
+                    DeviceHealth(
+                        deviceId = cleanId,
+                        batteryLevel = (snapshot.getLong("batteryLevel") ?: 100L).toInt(),
+                        isGpsEnabled = isGps,
+                        isOnline = true,
+                        isServiceRunning = isActive,
+                        activeSource = source,
+                        trackingState = trackingState,
+                        pendingSyncCount = 0
+                    )
+                )
+            }
+
+        awaitClose { registration.remove() }
+    }
+
+    override fun observeRemoteLast24Hours(childDeviceId: String): Flow<List<LocationPayload>> = callbackFlow {
+        val cleanId = childDeviceId.trim().uppercase()
+        if (!DEVICE_ID_REGEX.matches(cleanId)) {
+            trySend(emptyList())
+            close()
+            return@callbackFlow
+        }
+
+        if (ensureSignedInUid() == null) {
+            trySend(emptyList())
+            close()
+            return@callbackFlow
+        }
+
+        val sinceMillis = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+        val registration = firestore.collection(COLLECTION_DEVICES)
+            .document(cleanId)
+            .collection(SUBCOLLECTION_LOCATIONS)
+            .orderBy("timestamp", Query.Direction.DESCENDING)
+            .limit(50)
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    _cloudSyncErrorFlow.value = error.localizedMessage
+                    trySend(emptyList())
+                    return@addSnapshotListener
+                }
+
+                val list = snapshot?.documents.orEmpty().mapIndexedNotNull { idx, doc ->
+                    val lat = doc.getDouble("latitude") ?: return@mapIndexedNotNull null
+                    val lng = doc.getDouble("longitude") ?: return@mapIndexedNotNull null
+                    val accuracy = (doc.getDouble("accuracy") ?: 0.0).toFloat()
+                    val ts = doc.getLong("timestamp") ?: return@mapIndexedNotNull null
+                    if (ts < sinceMillis) return@mapIndexedNotNull null
+                    val sourceStr = doc.getString("source") ?: LocationSource.GPS.name
+                    val source = runCatching { LocationSource.valueOf(sourceStr) }
+                        .getOrDefault(LocationSource.GPS)
+                    val battery = (doc.getLong("batteryLevel") ?: 100L).toInt()
+                    @Suppress("UNCHECKED_CAST")
+                    val rawMaps = doc.get("rawNetworkData") as? List<Map<String, Any>> ?: emptyList()
+                    val signals = rawMaps.mapNotNull { m ->
+                        val typeName = m["type"] as? String ?: return@mapNotNull null
+                        val type = runCatching { RawNetworkSignal.SignalType.valueOf(typeName) }
+                            .getOrNull() ?: return@mapNotNull null
+                        RawNetworkSignal(
+                            type = type,
+                            identifier = m["identifier"] as? String ?: "",
+                            signalStrengthDbm = (m["signalStrengthDbm"] as? Number)?.toInt() ?: -80,
+                            metadata = m["metadata"] as? String ?: ""
+                        )
+                    }
+
+                    LocationPayload(
+                        id = ts + idx,
+                        deviceId = cleanId,
+                        latitude = lat,
+                        longitude = lng,
+                        accuracy = accuracy,
+                        timestamp = ts,
+                        source = source,
+                        batteryLevel = battery,
+                        rawNetworkData = signals,
+                        isSynced = true
+                    )
+                }
+                trySend(list)
+            }
+
+        awaitClose { registration.remove() }
+    }
+
+    companion object {
+        private const val TAG = "FirestoreLocationRepo"
+        private const val COLLECTION_DEVICES = "devices"
+        private const val SUBCOLLECTION_LOCATIONS = "locations"
+        private val DEVICE_ID_REGEX = Regex("^SP-[A-Z0-9]{4}-[A-Z0-9]{4}$")
+    }
+}

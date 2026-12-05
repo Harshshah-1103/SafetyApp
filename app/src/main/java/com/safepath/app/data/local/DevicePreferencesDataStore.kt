@@ -25,12 +25,16 @@ class DevicePreferencesDataStore @Inject constructor(
 
     private object Keys {
         val DEVICE_ID = stringPreferencesKey("device_id")
+        val PAIRED_CHILD_DEVICE_ID = stringPreferencesKey("paired_child_device_id")
         val TRACKING_ENABLED = booleanPreferencesKey("tracking_enabled")
         val PRIVACY_MODE_ENABLED = booleanPreferencesKey("privacy_mode_enabled")
     }
 
     override val deviceIdFlow: Flow<String> =
         context.safePathDataStore.data.map { it[Keys.DEVICE_ID] ?: "" }
+
+    override val pairedChildDeviceIdFlow: Flow<String> =
+        context.safePathDataStore.data.map { it[Keys.PAIRED_CHILD_DEVICE_ID] ?: "" }
 
     override val isTrackingEnabledFlow: Flow<Boolean> =
         context.safePathDataStore.data.map { it[Keys.TRACKING_ENABLED] ?: false }
@@ -48,6 +52,11 @@ class DevicePreferencesDataStore @Inject constructor(
         val newId = "SP-${raw.substring(0, 4)}-${raw.substring(4, 8)}"
         context.safePathDataStore.edit { it[Keys.DEVICE_ID] = newId }
         return newId
+    }
+
+    override suspend fun setPairedChildDeviceId(deviceId: String) {
+        val normalized = deviceId.trim().uppercase()
+        context.safePathDataStore.edit { it[Keys.PAIRED_CHILD_DEVICE_ID] = normalized }
     }
 
     override suspend fun setTrackingEnabled(enabled: Boolean) {

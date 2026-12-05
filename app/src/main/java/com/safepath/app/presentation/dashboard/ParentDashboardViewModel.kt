@@ -17,74 +17,138 @@ import com.safepath.app.domain.usecase.SyncPendingLocationsUseCase
 import com.safepath.app.service.LocationTrackerService
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 data class ParentDashboardUiState(
+    val ownDeviceId: String = "",
+    val linkedChildDeviceId: String = "",
+    val isViewingRemoteDevice: Boolean = false,
     val latestLocation: LocationPayload? = null,
     val historyLast24h: List<LocationPayload> = emptyList(),
-    val deviceHealth: DeviceHealth = DeviceHealth()
+    val deviceHealth: DeviceHealth = DeviceHealth(),
+    val cloudSyncError: String? = null
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class ParentDashboardViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
-    locationRepository: LocationRepository,
-    preferencesRepository: DevicePreferencesRepository,
+    private val locationRepository: LocationRepository,
+    private val preferencesRepository: DevicePreferencesRepository,
     geoFallbackEngine: GeoFallbackEngine,
     connectivityObserver: ConnectivityObserver,
     private val batteryStatusProvider: BatteryStatusProvider,
     private val syncPendingLocationsUseCase: SyncPendingLocationsUseCase
 ) : ViewModel() {
 
-    private val locationStream = combine(
-        locationRepository.observeLatestLocation(),
-        locationRepository.observeLast24Hours(),
-        locationRepository.observePendingCount()
-    ) { latest, history, pending -> Triple(latest, history, pending) }
+    private val activeTargetIdFlow = combine(
+        preferencesRepository.deviceIdFlow,
+        preferencesRepository.pairedChildDeviceIdFlow
+    ) { ownId, pairedId ->
+        val cleanPaired = pairedId.trim().uppercase()
+        val isRemote = cleanPaired.isNotBlank() && cleanPaired != ownId
+        Triple(ownId, if (cleanPaired.isNotBlank()) cleanPaired else ownId, isRemote)
+    }
 
-    private val telemetryStream = combine(
+    private val remoteOrLocalLocationsFlow = activeTargetIdFlow.flatMapLatest { (_, targetId, isRemote) ->
+        if (isRemote) {
+            locationRepository.observeRemoteLast24Hours(targetId)
+        } else {
+            locationRepository.observeLast24Hours()
+        }
+    }
+
+    private val remoteHealthFlow = activeTargetIdFlow.flatMapLatest { (_, targetId, isRemote) ->
+        if (isRemote) {
+            locationRepository.observeRemoteDeviceHealth(targetId)
+        } else {
+            flowOf(null)
+        }
+    }
+
+    private val localTelemetryFlow = combine(
         geoFallbackEngine.trackingState,
         connectivityObserver.observeOnlineStatus(),
         LocationTrackerService.isRunning,
-        preferencesRepository.deviceIdFlow
-    ) { state, online, running, id -> Quad(state, online, running, id) }
+        locationRepository.observePendingCount(),
+        locationRepository.cloudSyncErrorFlow
+    ) { state, online, running, pending, error ->
+        LocalTelemetry(state, online, running, pending, error)
+    }
 
     val uiState: StateFlow<ParentDashboardUiState> = combine(
-        locationStream,
-        telemetryStream
-    ) { (latest, history, pending), telemetry ->
-        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
-        val gpsOn = lm?.isProviderEnabled(LocationManager.GPS_PROVIDER) == true
-
-        ParentDashboardUiState(
-            latestLocation = latest,
-            historyLast24h = history,
-            deviceHealth = DeviceHealth(
-                deviceId = telemetry.deviceId,
+        activeTargetIdFlow,
+        remoteOrLocalLocationsFlow,
+        remoteHealthFlow,
+        localTelemetryFlow
+    ) { (ownId, targetId, isRemote), history, remoteHealth, local ->
+        val latest = history.firstOrNull()
+        val health = if (isRemote) {
+            remoteHealth ?: DeviceHealth(
+                deviceId = targetId,
+                batteryLevel = latest?.batteryLevel ?: 0,
+                isGpsEnabled = false,
+                isOnline = local.online,
+                isServiceRunning = false,
+                activeSource = latest?.source ?: LocationSource.GPS,
+                trackingState = TrackingState.Idle,
+                pendingSyncCount = 0
+            )
+        } else {
+            val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+            val gpsOn = lm?.isProviderEnabled(LocationManager.GPS_PROVIDER) == true
+            DeviceHealth(
+                deviceId = ownId,
                 batteryLevel = latest?.batteryLevel ?: batteryStatusProvider.getBatteryPercentage(),
                 isGpsEnabled = gpsOn,
-                isOnline = telemetry.online,
-                isServiceRunning = telemetry.running,
+                isOnline = local.online,
+                isServiceRunning = local.running,
                 activeSource = latest?.source ?: LocationSource.GPS,
-                trackingState = telemetry.state,
-                pendingSyncCount = pending
+                trackingState = local.state,
+                pendingSyncCount = local.pending
             )
+        }
+
+        ParentDashboardUiState(
+            ownDeviceId = ownId,
+            linkedChildDeviceId = if (isRemote) targetId else "",
+            isViewingRemoteDevice = isRemote,
+            latestLocation = latest,
+            historyLast24h = history,
+            deviceHealth = health,
+            cloudSyncError = local.error
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ParentDashboardUiState())
+
+    fun linkChildDevice(childId: String) {
+        viewModelScope.launch {
+            preferencesRepository.setPairedChildDeviceId(childId)
+        }
+    }
+
+    fun clearLinkedDevice() {
+        viewModelScope.launch {
+            preferencesRepository.setPairedChildDeviceId("")
+        }
+    }
 
     fun forceSyncNow() {
         viewModelScope.launch { syncPendingLocationsUseCase() }
     }
 
-    private data class Quad(
+    private data class LocalTelemetry(
         val state: TrackingState,
         val online: Boolean,
         val running: Boolean,
-        val deviceId: String
+        val pending: Int,
+        val error: String?
     )
 }
