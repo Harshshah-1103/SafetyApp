@@ -9,6 +9,7 @@ import com.google.firebase.FirebaseOptions
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.safepath.app.data.local.SafePathDatabase
+import com.safepath.app.data.local.dao.FingerprintDao
 import com.safepath.app.data.local.dao.LocationDao
 import dagger.Module
 import dagger.Provides
@@ -35,6 +36,9 @@ object AppModule {
 
     @Provides
     fun provideLocationDao(db: SafePathDatabase): LocationDao = db.locationDao()
+
+    @Provides
+    fun provideFingerprintDao(db: SafePathDatabase): FingerprintDao = db.fingerprintDao()
 
     @Provides
     @Singleton

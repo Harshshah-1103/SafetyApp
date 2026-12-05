@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.location.LocationManager
 import android.util.Log
+import androidx.core.content.ContextCompat
 import com.safepath.app.domain.location.LocationProvider
 import com.safepath.app.domain.model.LocationPayload
 import com.safepath.app.domain.model.LocationSource
@@ -31,11 +32,11 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Strategy Pattern coordinator implementing SafePath's 4-Priority Geo-Fallback Engine:
- * 1. **Priority 1 (GPS):** If GPS is enabled and a fresh fix (<60s) is available -> [GpsLocationProvider].
- * 2. **Priority 2 (Wi-Fi):** Top 10 strongest BSSIDs + RSSI posted to Google Geolocation API (`50f`).
- * 3. **Priority 3 (Cell):** GSM/WCDMA/LTE/NR cell towers posted to Google Geolocation API (`300f`).
- * 4. **Priority 4 (Cached):** Last known GPS / Room accurate coordinate (`CACHED`) to avoid 25km IP drift.
+ * Strategy Pattern coordinator implementing SafePath's 100% free Multi-Source Geo-Fallback Engine:
+ * 1. **Priority 1 (GPS):** Instant initial fix + 10-second `PRIORITY_HIGH_ACCURACY` updates -> [GpsLocationProvider].
+ * 2. **Priority 2 (Wi-Fi):** Free Play Services Balanced -> zero-key BeaconDB Wi-Fi -> offline Room Wi-Fi fingerprints.
+ * 3. **Priority 3 (Cell):** Free Play Services Low-Power -> zero-key BeaconDB Cell -> offline Room Cell fingerprints.
+ * 4. **Priority 4 (Cached):** Last known GPS / Room accurate coordinate (`CACHED`) to avoid 25 km IP drift.
  *
  * Every fix is persisted to Room first (capping the rolling cache at 100 points) and synced to Firestore.
  */
@@ -63,6 +64,9 @@ class GeoFallbackEngine @Inject constructor(
 
         engineJob = scope.launch {
             val useGpsStrategy = MutableStateFlow(gpsProvider.isAvailable())
+            if (useGpsStrategy.value) {
+                lastGpsFixTimestamp = System.currentTimeMillis()
+            }
 
             launch {
                 observeGpsHardwareChanges().collect { gpsEnabled ->
@@ -79,7 +83,7 @@ class GeoFallbackEngine @Inject constructor(
                     } else if (useGpsStrategy.value) {
                         val elapsed = System.currentTimeMillis() - lastGpsFixTimestamp
                         if (lastGpsFixTimestamp > 0L && elapsed > GPS_TIMEOUT_MS) {
-                            Log.w(TAG, "GPS stalled ${elapsed}ms (>60s); failing over to Wi-Fi/Cell/Cached")
+                            Log.w(TAG, "GPS stalled ${elapsed}ms (>15s); failing over to Wi-Fi/BeaconDB/Fingerprint")
                             useGpsStrategy.value = false
                         }
                     } else {
@@ -133,6 +137,10 @@ class GeoFallbackEngine @Inject constructor(
         if (currentStrategy === gpsProvider) lastGpsFixTimestamp = now
         if (payload.source == LocationSource.CACHED) lastCachedUploadTimestamp = now
 
+        if (payload.accuracy <= 150f && (payload.source == LocationSource.GPS || payload.source == LocationSource.WIFI)) {
+            networkProvider.recordFingerprintsForFix(payload.latitude, payload.longitude, payload.accuracy)
+        }
+
         val id = locationRepository.recordLocation(payload)
         val saved = payload.copy(id = id)
 
@@ -161,7 +169,12 @@ class GeoFallbackEngine @Inject constructor(
                 trySend(gpsProvider.isAvailable())
             }
         }
-        context.registerReceiver(receiver, IntentFilter(LocationManager.PROVIDERS_CHANGED_ACTION))
+        ContextCompat.registerReceiver(
+            context,
+            receiver,
+            IntentFilter(LocationManager.PROVIDERS_CHANGED_ACTION),
+            ContextCompat.RECEIVER_EXPORTED
+        )
         awaitClose { context.unregisterReceiver(receiver) }
     }.distinctUntilChanged()
 
@@ -169,8 +182,8 @@ class GeoFallbackEngine @Inject constructor(
         private const val TAG = "GeoFallbackEngine"
         const val GPS_INTERVAL_MS = 10_000L
         const val FALLBACK_INTERVAL_MS = 20_000L
-        private const val GPS_TIMEOUT_MS = 60_000L
-        private const val EVAL_INTERVAL_MS = 10_000L
+        private const val GPS_TIMEOUT_MS = 15_000L
+        private const val EVAL_INTERVAL_MS = 5_000L
         private const val CACHED_SYNC_THROTTLE_MS = 60_000L
     }
 }

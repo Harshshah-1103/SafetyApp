@@ -1,6 +1,7 @@
 package com.safepath.app.di
 
 import com.safepath.app.data.remote.MockSafePathInterceptor
+import com.safepath.app.data.remote.api.BeaconDbApiService
 import com.safepath.app.data.remote.api.SafePathApiService
 import dagger.Module
 import dagger.Provides
@@ -37,4 +38,14 @@ object NetworkModule {
     @Singleton
     fun provideApiService(retrofit: Retrofit): SafePathApiService =
         retrofit.create(SafePathApiService::class.java)
+
+    @Provides
+    @Singleton
+    fun provideBeaconDbApiService(client: OkHttpClient): BeaconDbApiService =
+        Retrofit.Builder()
+            .baseUrl("https://api.beacondb.net/")
+            .client(client)
+            .addConverterFactory(GsonConverterFactory.create())
+            .build()
+            .create(BeaconDbApiService::class.java)
 }
