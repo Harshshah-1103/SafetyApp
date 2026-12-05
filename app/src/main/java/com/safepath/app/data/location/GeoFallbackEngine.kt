@@ -69,6 +69,7 @@ class GeoFallbackEngine @Inject constructor(
     private var currentStrategy: LocationProvider = gpsProvider
     private var engineJob: Job? = null
     private var lastGpsFixTimestamp: Long = 0L
+    private var lastFallbackSwitchTimestamp: Long = 0L
     private var lastCachedUploadTimestamp: Long = 0L
     private var lastCachedSignature: String? = null
 
@@ -80,11 +81,19 @@ class GeoFallbackEngine @Inject constructor(
             val useGpsStrategy = MutableStateFlow(gpsProvider.isAvailable())
             if (useGpsStrategy.value) {
                 lastGpsFixTimestamp = System.currentTimeMillis()
+            } else {
+                lastFallbackSwitchTimestamp = System.currentTimeMillis()
             }
 
             launch {
                 observeGpsHardwareChanges().collect { gpsEnabled ->
-                    if (gpsEnabled) lastGpsFixTimestamp = System.currentTimeMillis()
+                    val now = System.currentTimeMillis()
+                    if (gpsEnabled) {
+                        lastGpsFixTimestamp = now
+                    } else {
+                        lastFallbackSwitchTimestamp = now
+                        lastCachedSignature = null
+                    }
                     useGpsStrategy.value = gpsEnabled
                 }
             }
@@ -92,17 +101,28 @@ class GeoFallbackEngine @Inject constructor(
             launch {
                 while (isActive) {
                     delay(EVAL_INTERVAL_MS)
+                    val now = System.currentTimeMillis()
                     if (!gpsProvider.isAvailable()) {
-                        useGpsStrategy.value = false
+                        if (useGpsStrategy.value) {
+                            lastFallbackSwitchTimestamp = now
+                            lastCachedSignature = null
+                            useGpsStrategy.value = false
+                        }
                     } else if (useGpsStrategy.value) {
-                        val elapsed = System.currentTimeMillis() - lastGpsFixTimestamp
+                        val elapsed = now - lastGpsFixTimestamp
                         if (lastGpsFixTimestamp > 0L && elapsed > GPS_TIMEOUT_MS) {
                             Log.w(TAG, "GPS stalled ${elapsed}ms (>15s); failing over to Fused/Wi-Fi/Cell/Cached/IP")
+                            lastFallbackSwitchTimestamp = now
+                            lastCachedSignature = null
                             useGpsStrategy.value = false
                         }
                     } else {
-                        lastGpsFixTimestamp = System.currentTimeMillis()
-                        useGpsStrategy.value = true
+                        // Stay on fallback long enough to finish Fused/Wi-Fi/Cell/IP before re-probing GPS
+                        val fallbackElapsed = now - lastFallbackSwitchTimestamp
+                        if (fallbackElapsed >= GPS_RETRY_COOLDOWN_MS) {
+                            lastGpsFixTimestamp = now
+                            useGpsStrategy.value = true
+                        }
                     }
                 }
             }
@@ -180,14 +200,18 @@ class GeoFallbackEngine @Inject constructor(
         if (payload.source == LocationSource.CACHED) {
             locationRepository.recordLocation(payload)
             val sig = "${payload.latitude},${payload.longitude},${payload.timestamp}"
+            val online = connectivityObserver.isCurrentlyOnline()
             if (sig == lastCachedSignature && now - lastCachedUploadTimestamp < CACHED_SYNC_THROTTLE_MS) {
+                updateState(online = online, pending = 0)
                 return
             }
             lastCachedSignature = sig
             lastCachedUploadTimestamp = now
-            if (connectivityObserver.isCurrentlyOnline()) {
+            if (online) {
                 val synced = locationRepository.syncLocationToBackend(payload)
                 updateState(online = synced, pending = if (synced) 0 else 1)
+            } else {
+                _trackingState.value = TrackingState.OfflineQueued(pendingCount = 1)
             }
             return
         }
@@ -196,8 +220,11 @@ class GeoFallbackEngine @Inject constructor(
             lastGpsFixTimestamp = now
         }
 
-        if (payload.accuracy <= 100f &&
-            (payload.source == LocationSource.GPS || payload.source == LocationSource.FUSED || payload.source == LocationSource.WIFI)
+        if (payload.accuracy <= 250f &&
+            (payload.source == LocationSource.GPS ||
+                payload.source == LocationSource.FUSED ||
+                payload.source == LocationSource.WIFI ||
+                payload.source == LocationSource.CELL)
         ) {
             networkProvider.recordFingerprintsForFix(payload.latitude, payload.longitude, payload.accuracy)
         }
@@ -249,8 +276,9 @@ class GeoFallbackEngine @Inject constructor(
     companion object {
         private const val TAG = "GeoFallbackEngine"
         const val GPS_INTERVAL_MS = 10_000L
-        const val FALLBACK_INTERVAL_MS = 20_000L
+        const val FALLBACK_INTERVAL_MS = 15_000L
         private const val GPS_TIMEOUT_MS = 15_000L
+        private const val GPS_RETRY_COOLDOWN_MS = 60_000L
         private const val EVAL_INTERVAL_MS = 5_000L
         private const val CACHED_SYNC_THROTTLE_MS = 60_000L
         private const val MANUAL_SELECTION_ACCURACY_METERS = 25f

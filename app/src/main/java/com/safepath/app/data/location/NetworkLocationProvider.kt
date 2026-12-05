@@ -39,6 +39,8 @@ import com.safepath.app.domain.model.LocationSource
 import com.safepath.app.domain.model.RawNetworkSignal
 import com.safepath.app.util.PermissionHelper
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -146,20 +148,29 @@ class NetworkLocationProvider @Inject constructor(
 
         if (osLocationOn) {
             triggerRateLimitedWifiScan(now)
+            refreshCellInfoIfNeeded()
         }
 
         val wifiSignals = collectTopWifiSignals()
         val cellSignals = collectCellTowerSignals()
 
-        // Priority 2: Google Fused Network + OS Network Provider (when OS Location is ON)
+        // Priority 2: Google Fused Network + OS Network Provider + recent OS network cache (concurrent)
         var bestFusedCandidate: ResolvedCoord? = null
         if (osLocationOn) {
-            val balanced = fetchFusedWithPriority(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 5_000L)
-            val osNetwork = if (balanced == null || balanced.accuracy > TARGET_HIGH_ACCURACY_METERS) {
-                fetchOsNetworkProviderFix(4_000L)
-            } else null
+            val (balanced, osNetwork, freshOsLast) = coroutineScope {
+                val balancedJob = async {
+                    fetchFusedWithPriority(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 4_000L)
+                }
+                val osNetJob = async { fetchOsNetworkProviderFix(3_500L) }
+                val lastKnownJob = async {
+                    fetchOsLastKnownLocation()?.takeIf {
+                        (now - it.timestamp) in 0L..MAX_FRESH_OS_NETWORK_AGE_MS && it.accuracy <= 350f
+                    }
+                }
+                Triple(balancedJob.await(), osNetJob.await(), lastKnownJob.await())
+            }
 
-            bestFusedCandidate = listOfNotNull(balanced, osNetwork)
+            bestFusedCandidate = listOfNotNull(balanced, osNetwork, freshOsLast)
                 .minByOrNull { it.accuracy }
 
             if (bestFusedCandidate != null && bestFusedCandidate.accuracy <= TARGET_HIGH_ACCURACY_METERS) {
@@ -182,10 +193,9 @@ class NetworkLocationProvider @Inject constructor(
             }
         }
 
-        // Priority 3: Wi-Fi Positioning (BeaconDB considerIp=false + RSSI-weighted local fingerprints)
+        // Priority 3: Wi-Fi Positioning (Google/BeaconDB considerIp=false + RSSI-weighted local fingerprints)
         val wifiCandidate = resolveBestWifiPosition(wifiSignals, now)
         if (wifiCandidate != null && wifiCandidate.accuracy <= MAX_WIFI_ACCURACY_METERS) {
-            // Pick whichever achieves tighter accuracy between Fused (>100m) and Wi-Fi
             if (bestFusedCandidate == null || wifiCandidate.accuracy <= bestFusedCandidate.accuracy) {
                 recordFingerprintsForFix(wifiCandidate.lat, wifiCandidate.lng, wifiCandidate.accuracy)
                 return LocationPayload(
@@ -297,9 +307,16 @@ class NetworkLocationProvider @Inject constructor(
                 ?.takeIf { it.accuracy <= MAX_WIFI_ACCURACY_METERS }
         } else null
 
-        val beaconFix = if (googleFix == null && wifiAps.size >= 2) {
-            queryBeaconDb(BeaconDbRequest(considerIp = false, wifiAccessPoints = wifiAps), now)
-                ?.takeIf { it.accuracy <= MAX_WIFI_ACCURACY_METERS }
+        val beaconFix = if (googleFix == null && (wifiAps.size >= 2 || (wifiAps.size == 1 && collectBeaconDbCellTowers().isNotEmpty()))) {
+            val pairedTowers = if (wifiAps.size == 1) collectBeaconDbCellTowers() else null
+            queryBeaconDb(
+                BeaconDbRequest(
+                    considerIp = false,
+                    wifiAccessPoints = wifiAps,
+                    cellTowers = pairedTowers
+                ),
+                now
+            )?.takeIf { it.accuracy <= MAX_WIFI_ACCURACY_METERS }
         } else null
 
         val localWeighted = resolveWeightedWifiFingerprint(wifiSignals, now)
@@ -424,27 +441,48 @@ class NetworkLocationProvider @Inject constructor(
     private suspend fun resolveServerSideIpFix(now: Long): ResolvedCoord? {
         if (!connectivityObserver.isCurrentlyOnline()) return null
 
-        // Primary server-side IP geolocation via BeaconDB (returns server-estimated radius in meters)
-        val beaconIp = queryBeaconDb(BeaconDbRequest(considerIp = true), now)
-        if (beaconIp != null) return beaconIp
-
-        // Secondary server-side IP geolocation fallback via ipwho.is
-        val response = withTimeoutOrNull(5_000L) {
+        // 1. Free zero-key HTTPS IP geolocation via ipwho.is
+        val ipWhoRes = withTimeoutOrNull(4_000L) {
             runCatching { ipGeolocationApiService.geolocateIp() }.getOrNull()
-        } ?: return null
-        if (!response.isSuccessful) return null
-        val body = response.body() ?: return null
-        if (!body.success) return null
-        val lat = body.latitude ?: return null
-        val lng = body.longitude ?: return null
-        if (!isValidCoord(lat, lng)) return null
+        }
+        if (ipWhoRes != null && ipWhoRes.isSuccessful) {
+            val body = ipWhoRes.body()
+            val lat = body?.latitude
+            val lng = body?.longitude
+            if (body != null && body.success && lat != null && lng != null && isValidCoord(lat, lng)) {
+                return ResolvedCoord(lat, lng, DEFAULT_IP_ACCURACY_METERS, now)
+            }
+        }
 
-        return ResolvedCoord(
-            lat = lat,
-            lng = lng,
-            accuracy = DEFAULT_IP_ACCURACY_METERS,
-            timestamp = now
-        )
+        // 2. Free zero-key HTTPS fallback via GeoJS
+        val geoJsRes = withTimeoutOrNull(4_000L) {
+            runCatching { ipGeolocationApiService.geolocateGeoJs() }.getOrNull()
+        }
+        if (geoJsRes != null && geoJsRes.isSuccessful) {
+            val body = geoJsRes.body()
+            val lat = body?.latitude?.toDoubleOrNull()
+            val lng = body?.longitude?.toDoubleOrNull()
+            if (lat != null && lng != null && isValidCoord(lat, lng)) {
+                val accMeters = ((body.accuracyKm ?: 15).coerceAtLeast(5) * 1000f)
+                return ResolvedCoord(lat, lng, accMeters, now)
+            }
+        }
+
+        // 3. Free zero-key HTTPS fallback via FreeIpApi
+        val freeIpRes = withTimeoutOrNull(4_000L) {
+            runCatching { ipGeolocationApiService.geolocateFreeIpApi() }.getOrNull()
+        }
+        if (freeIpRes != null && freeIpRes.isSuccessful) {
+            val body = freeIpRes.body()
+            val lat = body?.latitude
+            val lng = body?.longitude
+            if (lat != null && lng != null && isValidCoord(lat, lng)) {
+                return ResolvedCoord(lat, lng, DEFAULT_IP_ACCURACY_METERS, now)
+            }
+        }
+
+        // 4. BeaconDB server-side IP estimate as final fallback
+        return queryBeaconDb(BeaconDbRequest(considerIp = true), now)
     }
 
     private suspend fun queryGoogleGeolocation(
@@ -644,6 +682,33 @@ class NetworkLocationProvider @Inject constructor(
     }
 
     @SuppressLint("MissingPermission")
+    private suspend fun refreshCellInfoIfNeeded() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        if (!PermissionHelper.hasFineLocationPermission(context)) return
+        val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager ?: return
+        withTimeoutOrNull(1_500L) {
+            suspendCancellableCoroutine<Unit> { cont ->
+                runCatching {
+                    tm.requestCellInfoUpdate(
+                        context.mainExecutor,
+                        object : TelephonyManager.CellInfoCallback() {
+                            override fun onCellInfo(cellInfo: MutableList<android.telephony.CellInfo>) {
+                                if (cont.isActive) cont.resume(Unit)
+                            }
+
+                            override fun onError(errorCode: Int, detail: Throwable?) {
+                                if (cont.isActive) cont.resume(Unit)
+                            }
+                        }
+                    )
+                }.onFailure {
+                    if (cont.isActive) cont.resume(Unit)
+                }
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
     @Suppress("DEPRECATION")
     private fun collectBeaconDbWifiAps(): List<BeaconDbWifiAp> {
         if (!PermissionHelper.hasFineLocationPermission(context)) return emptyList()
@@ -652,7 +717,7 @@ class NetworkLocationProvider @Inject constructor(
         val elapsedMs = SystemClock.elapsedRealtime()
 
         return runCatching {
-            wm.scanResults.orEmpty()
+            val scans = wm.scanResults.orEmpty()
                 .filter { !it.BSSID.isNullOrBlank() && it.BSSID != REDACTED_MAC }
                 .sortedByDescending { it.level }
                 .take(10)
@@ -665,6 +730,20 @@ class NetworkLocationProvider @Inject constructor(
                         age = ageMs
                     )
                 }
+            if (scans.isNotEmpty()) scans else {
+                val activeBssid = wm.connectionInfo?.bssid
+                    ?.takeIf { it.isNotBlank() && it != REDACTED_MAC }
+                    ?.lowercase()
+                if (activeBssid != null) {
+                    listOf(
+                        BeaconDbWifiAp(
+                            macAddress = activeBssid,
+                            signalStrength = wm.connectionInfo?.rssi ?: -70,
+                            age = 0
+                        )
+                    )
+                } else emptyList()
+            }
         }.getOrDefault(emptyList())
     }
 
@@ -829,12 +908,13 @@ class NetworkLocationProvider @Inject constructor(
     companion object {
         private const val REDACTED_MAC = "02:00:00:00:00:00"
         private const val WIFI_SCAN_THROTTLE_MS = 30_000L
+        private const val MAX_FRESH_OS_NETWORK_AGE_MS = 120_000L
         private const val TARGET_HIGH_ACCURACY_METERS = 100f
-        private const val MAX_FINGERPRINT_LEARN_ACCURACY = 120f
+        private const val MAX_FINGERPRINT_LEARN_ACCURACY = 250f
         private const val MAX_WIFI_ACCURACY_METERS = 500f
         private const val MAX_FUSED_FALLBACK_METERS = 500f
         private const val MAX_CELL_ACCURACY_METERS = 2000f
-        private const val MAX_RECENT_CACHE_AGE_MS = 12 * 60 * 60 * 1000L
+        private const val MAX_RECENT_CACHE_AGE_MS = 24 * 60 * 60 * 1000L
         private const val DEFAULT_IP_ACCURACY_METERS = 15_000f
     }
 }
