@@ -27,6 +27,9 @@ interface LocationDao {
     @Query("SELECT * FROM locations WHERE (latitude != 0.0 OR longitude != 0.0) ORDER BY timestamp DESC LIMIT 1")
     suspend fun getLatestValid(): LocationEntity?
 
+    @Query("SELECT * FROM locations WHERE (latitude != 0.0 OR longitude != 0.0) AND accuracy <= :maxAccuracy ORDER BY timestamp DESC LIMIT 1")
+    suspend fun getLatestAccurate(maxAccuracy: Float = 250f): LocationEntity?
+
     @Query("SELECT COUNT(*) FROM locations WHERE is_synced = 0 AND (latitude != 0.0 OR longitude != 0.0)")
     fun observePendingCount(): Flow<Int>
 

@@ -93,10 +93,16 @@ class FirestoreLocationRepository @Inject constructor(
                 )
                 deviceRef.set(createMap).await()
             } else if (existing.getString("ownerUid") == uid) {
+                val prevAccuracy = existing.getDouble("accuracy") ?: Double.MAX_VALUE
+                val prevLat = existing.getDouble("latitude") ?: 0.0
+                val prevLng = existing.getDouble("longitude") ?: 0.0
+                val hasAccurateExisting = prevAccuracy <= 250.0 && (prevLat != 0.0 || prevLng != 0.0)
+                val incomingIsCoarseIp = payload.accuracy >= 5000f
+
                 val updateMap = hashMapOf<String, Any>(
-                    "latitude" to payload.latitude,
-                    "longitude" to payload.longitude,
-                    "accuracy" to payload.accuracy.toDouble(),
+                    "latitude" to if (hasAccurateExisting && incomingIsCoarseIp) prevLat else payload.latitude,
+                    "longitude" to if (hasAccurateExisting && incomingIsCoarseIp) prevLng else payload.longitude,
+                    "accuracy" to if (hasAccurateExisting && incomingIsCoarseIp) prevAccuracy else payload.accuracy.toDouble(),
                     "source" to payload.source.name,
                     "batteryLevel" to payload.batteryLevel,
                     "isGpsEnabled" to gpsEnabled,
@@ -107,28 +113,35 @@ class FirestoreLocationRepository @Inject constructor(
                 deviceRef.update(updateMap).await()
             }
 
-            val locDocId = "fix_${payload.timestamp}_${payload.id.coerceAtLeast(0L)}"
-            val signals = payload.rawNetworkData.take(20).map { sig ->
-                hashMapOf(
-                    "type" to sig.type.name,
-                    "identifier" to sig.identifier,
-                    "signalStrengthDbm" to sig.signalStrengthDbm,
-                    "metadata" to sig.metadata
+            val hasAccuratePin = existing.exists() &&
+                (existing.getDouble("accuracy") ?: Double.MAX_VALUE) <= 250.0 &&
+                ((existing.getDouble("latitude") ?: 0.0) != 0.0 || (existing.getDouble("longitude") ?: 0.0) != 0.0)
+            val isCoarseIp = payload.accuracy >= 5000f
+
+            if (!(hasAccuratePin && isCoarseIp)) {
+                val locDocId = "fix_${payload.timestamp}_${payload.id.coerceAtLeast(0L)}"
+                val signals = payload.rawNetworkData.take(20).map { sig ->
+                    hashMapOf(
+                        "type" to sig.type.name,
+                        "identifier" to sig.identifier,
+                        "signalStrengthDbm" to sig.signalStrengthDbm,
+                        "metadata" to sig.metadata
+                    )
+                }
+                val locMap = hashMapOf<String, Any>(
+                    "deviceId" to payload.deviceId,
+                    "ownerUid" to uid,
+                    "latitude" to payload.latitude,
+                    "longitude" to payload.longitude,
+                    "accuracy" to payload.accuracy.toDouble(),
+                    "timestamp" to payload.timestamp,
+                    "source" to payload.source.name,
+                    "batteryLevel" to payload.batteryLevel,
+                    "rawNetworkData" to signals,
+                    "createdAt" to FieldValue.serverTimestamp()
                 )
+                deviceRef.collection(SUBCOLLECTION_LOCATIONS).document(locDocId).set(locMap).await()
             }
-            val locMap = hashMapOf<String, Any>(
-                "deviceId" to payload.deviceId,
-                "ownerUid" to uid,
-                "latitude" to payload.latitude,
-                "longitude" to payload.longitude,
-                "accuracy" to payload.accuracy.toDouble(),
-                "timestamp" to payload.timestamp,
-                "source" to payload.source.name,
-                "batteryLevel" to payload.batteryLevel,
-                "rawNetworkData" to signals,
-                "createdAt" to FieldValue.serverTimestamp()
-            )
-            deviceRef.collection(SUBCOLLECTION_LOCATIONS).document(locDocId).set(locMap).await()
 
             if (payload.id > 0L) {
                 locationDao.markSynced(listOf(payload.id))

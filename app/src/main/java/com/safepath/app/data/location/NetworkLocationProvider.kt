@@ -91,33 +91,36 @@ class NetworkLocationProvider @Inject constructor(
     }
 
     private suspend fun resolveFallbackCoordinates(): ResolvedCoord? {
-        // 1. Try balanced FusedLocation + OS LocationManager (works when Location is ON in Battery Saving or indoors)
+        // 1. Try balanced FusedLocation + OS LocationManager (gives ~20-200m indoors when Location is ON)
         val osLoc = fetchOsNetworkOrLastLocation()
+        if (osLoc != null && isValidCoord(osLoc.lat, osLoc.lng) && osLoc.accuracy <= MAX_ACCURATE_METERS) {
+            return osLoc
+        }
+
+        // 2. When OS master Location is OFF (or only coarse >250m readings are available),
+        // preserve the last recorded accurate GPS/Wi-Fi fix (<= 250m) instead of jumping 25km to ISP IP.
+        val accurateDb = locationDao.getLatestAccurate(MAX_ACCURATE_METERS)
+        if (accurateDb != null && isValidCoord(accurateDb.latitude, accurateDb.longitude)) {
+            return ResolvedCoord(
+                lat = accurateDb.latitude,
+                lng = accurateDb.longitude,
+                accuracy = accurateDb.accuracy.coerceIn(100f, 200f)
+            )
+        }
+
         if (osLoc != null && isValidCoord(osLoc.lat, osLoc.lng)) {
             return osLoc
         }
 
-        // 2. If OS Location toggle is OFF, check if we have a recent valid GPS/Network fix (< 3 min)
-        val cachedDb = locationDao.getLatestValid()
+        // 3. Only if NO accurate GPS/Wi-Fi fix has ever been saved on this device, fall back to IP geolocation
         val now = System.currentTimeMillis()
-        if (cachedDb != null && isValidCoord(cachedDb.latitude, cachedDb.longitude)) {
-            val ageMs = now - cachedDb.timestamp
-            if (ageMs in 0..RECENT_FIX_REUSE_MS) {
-                return ResolvedCoord(
-                    lat = cachedDb.latitude,
-                    lng = cachedDb.longitude,
-                    accuracy = cachedDb.accuracy.coerceAtLeast(100f)
-                )
-            }
-        }
-
-        // 3. Query HTTPS IP geolocation (works even when Android's master Location switch is OFF)
         val ipLoc = fetchIpGeolocationCached(now)
         if (ipLoc != null && isValidCoord(ipLoc.lat, ipLoc.lng)) {
             return ipLoc
         }
 
-        // 4. Final offline safety net: reuse last known valid coordinate from Room DB
+        // 4. Final offline safety net: reuse any valid coordinate from Room DB
+        val cachedDb = locationDao.getLatestValid()
         if (cachedDb != null && isValidCoord(cachedDb.latitude, cachedDb.longitude)) {
             return ResolvedCoord(
                 lat = cachedDb.latitude,
@@ -140,7 +143,7 @@ class NetworkLocationProvider @Inject constructor(
             )
 
         if (anyProviderOn) {
-            val current = withTimeoutOrNull(2_500L) {
+            val current = withTimeoutOrNull(6_000L) {
                 suspendCancellableCoroutine<Location?> { cont ->
                     val cts = CancellationTokenSource()
                     cont.invokeOnCancellation { cts.cancel() }
@@ -204,7 +207,7 @@ class NetworkLocationProvider @Inject constructor(
             val lat = obj.get("latitude")?.asDouble ?: return@runCatching null
             val lng = obj.get("longitude")?.asDouble ?: return@runCatching null
             if (!isValidCoord(lat, lng)) return@runCatching null
-            ResolvedCoord(lat = lat, lng = lng, accuracy = 1200f)
+            ResolvedCoord(lat = lat, lng = lng, accuracy = COARSE_IP_ACCURACY_METERS)
         }
     }.getOrNull()
 
@@ -217,7 +220,7 @@ class NetworkLocationProvider @Inject constructor(
             val lat = obj.get("latitude")?.asString?.toDoubleOrNull() ?: return@runCatching null
             val lng = obj.get("longitude")?.asString?.toDoubleOrNull() ?: return@runCatching null
             if (!isValidCoord(lat, lng)) return@runCatching null
-            ResolvedCoord(lat = lat, lng = lng, accuracy = 1500f)
+            ResolvedCoord(lat = lat, lng = lng, accuracy = COARSE_IP_ACCURACY_METERS)
         }
     }.getOrNull()
 
@@ -307,7 +310,8 @@ class NetworkLocationProvider @Inject constructor(
     private data class CachedCoord(val coord: ResolvedCoord, val fetchedAtMs: Long)
 
     companion object {
-        private const val RECENT_FIX_REUSE_MS = 3 * 60 * 1000L
+        private const val MAX_ACCURATE_METERS = 250f
+        private const val COARSE_IP_ACCURACY_METERS = 25_000f
         private const val IP_GEO_CACHE_MS = 60 * 1000L
     }
 }

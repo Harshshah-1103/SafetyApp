@@ -54,7 +54,12 @@ fun LiveTrackingMap(
 
             if (latestLocation == null) return@Canvas
 
-            val points = (history.take(20).reversed() + latestLocation)
+            val filteredHistory = if (latestLocation.accuracy < 1000f) {
+                history.filter { it.accuracy < 1000f }
+            } else {
+                history
+            }
+            val points = (filteredHistory.take(20).reversed() + latestLocation)
             val minLat = points.minOf { it.latitude }
             val maxLat = points.maxOf { it.latitude }
             val minLng = points.minOf { it.longitude }
@@ -98,13 +103,18 @@ fun LiveTrackingMap(
         ) {
             Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                 if (latestLocation != null) {
+                    val accLabel = if (latestLocation.accuracy >= 1000f) {
+                        String.format(Locale.US, "±%.1fkm • IP approx", latestLocation.accuracy / 1000f)
+                    } else {
+                        String.format(Locale.US, "±%.0fm", latestLocation.accuracy)
+                    }
                     Text(
                         text = String.format(
                             Locale.US,
-                            "%.5f, %.5f (±%.0fm)",
+                            "%.5f, %.5f (%s)",
                             latestLocation.latitude,
                             latestLocation.longitude,
-                            latestLocation.accuracy
+                            accLabel
                         ),
                         style = MaterialTheme.typography.labelLarge.copy(
                             fontFamily = FontFamily.Monospace,
@@ -112,7 +122,11 @@ fun LiveTrackingMap(
                         )
                     )
                     Text(
-                        text = "Source: ${latestLocation.source.name} • Signals: ${latestLocation.rawNetworkData.size}",
+                        text = if (latestLocation.accuracy >= 1000f) {
+                            "Turn Location ON briefly to lock within 10–200m"
+                        } else {
+                            "Source: ${latestLocation.source.name} • Signals: ${latestLocation.rawNetworkData.size}"
+                        },
                         style = MaterialTheme.typography.bodySmall
                     )
                 } else {

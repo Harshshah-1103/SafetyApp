@@ -90,7 +90,7 @@ class ParentDashboardViewModel @Inject constructor(
         remoteHealthFlow,
         localTelemetryFlow
     ) { (ownId, targetId, isRemote), history, remoteHealth, local ->
-        val latest = history.firstOrNull()
+        val latest = history.firstOrNull { it.accuracy <= 250f } ?: history.firstOrNull()
         val health = if (isRemote) {
             remoteHealth ?: DeviceHealth(
                 deviceId = targetId,

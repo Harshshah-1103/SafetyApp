@@ -212,7 +212,14 @@ export function LiveParentView() {
 
       {user && profile && (() => {
         const hasValidProfileCoords = profile.latitude !== 0 || profile.longitude !== 0;
-        const fallbackFix = !hasValidProfileCoords && history.length > 0 ? history[0] : null;
+        const accurateHistoryFix = history.find((h) => h.accuracy <= 250);
+        const preferAccurateHistory =
+          (!hasValidProfileCoords || profile.accuracy >= 1000) && accurateHistoryFix != null;
+        const fallbackFix = preferAccurateHistory
+          ? accurateHistoryFix
+          : !hasValidProfileCoords && history.length > 0
+            ? history[0]
+            : null;
         const displayLat = fallbackFix ? fallbackFix.latitude : profile.latitude;
         const displayLng = fallbackFix ? fallbackFix.longitude : profile.longitude;
         const displayAccuracy = fallbackFix ? fallbackFix.accuracy : profile.accuracy;
@@ -239,7 +246,11 @@ export function LiveParentView() {
               </div>
               <div className="py-2.5 flex justify-between">
                 <dt className="text-slate-500">Accuracy</dt>
-                <dd className="tabular-nums text-slate-900">±{Math.round(displayAccuracy)}m</dd>
+                <dd className="tabular-nums text-slate-900">
+                  {displayAccuracy >= 1000
+                    ? `±${(displayAccuracy / 1000).toFixed(1)}km (IP approx)`
+                    : `±${Math.round(displayAccuracy)}m`}
+                </dd>
               </div>
               <div className="py-2.5 flex justify-between">
                 <dt className="text-slate-500">Active Source</dt>
