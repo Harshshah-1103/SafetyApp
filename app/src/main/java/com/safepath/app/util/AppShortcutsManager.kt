@@ -7,7 +7,7 @@ import android.content.pm.PackageManager
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
-import com.safepath.app.MainActivity
+import com.safepath.app.presentation.setup.ChildSetupActivity
 import com.safepath.app.R
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -45,7 +45,7 @@ class AppShortcutsManager @Inject constructor(
                 .setShortLabel(context.getString(R.string.shortcut_dashboard_short))
                 .setLongLabel(context.getString(R.string.shortcut_dashboard_long))
                 .setIcon(IconCompat.createWithResource(context, R.drawable.ic_safepath_status))
-                .setIntent(Intent(context, MainActivity::class.java).setAction(Intent.ACTION_VIEW))
+                .setIntent(Intent(context, ChildSetupActivity::class.java).setAction(Intent.ACTION_VIEW))
                 .build()
             ShortcutManagerCompat.setDynamicShortcuts(context, listOf(shortcut))
         }

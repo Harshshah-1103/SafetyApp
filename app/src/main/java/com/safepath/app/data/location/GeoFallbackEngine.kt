@@ -33,14 +33,24 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Strategy Pattern coordinator implementing SafePath's 7-Priority Geo-Fallback Engine:
- * 1. **GPS:** Instant startup probe + 10s `PRIORITY_HIGH_ACCURACY` (0–50m).
- * 2. **Fused Network:** Play Services Balanced + OS Network Provider (50–100m target).
- * 3. **Wi-Fi:** BeaconDB Wi-Fi (`considerIp = false`) + RSSI-weighted local fingerprints (50–100m).
- * 4. **Cell:** Play Services Low-Power + BeaconDB Cell + local Cell fingerprints.
- * 5. **Cached:** Recent non-IP cached fix preserving original timestamp and accuracy.
- * 6. **IP Estimate:** Server-side HTTPS IP geolocation when better sources are unavailable.
- * 7. **Manual:** User-selected pin directly on the map ([recordManualLocation]).
+ * Strategy Pattern coordinator implementing SafePath's 7-Priority Geo-Fallback Engine.
+ *
+ * **Why this strict priority hierarchy exists:**
+ * When a user toggles the system GPS switch off or moves deep indoors, standard GPS-only
+ * trackers stall and return `(0.0, 0.0)` or jump 25km+ to a coarse ISP/IP city node.
+ * SafePath resolves the tightest honest estimate across 7 tiers:
+ * 1. **GPS:** Instant startup probe (<60s fresh) + 10s `PRIORITY_HIGH_ACCURACY` (0–50m).
+ *    Fails over within 15s if satellites cannot lock.
+ * 2. **Fused Network:** Play Services Balanced + OS Network Provider (50–100m target when OS Location is ON).
+ * 3. **Wi-Fi Positioning:** Top 10 strongest `WifiManager.scanResults` BSSIDs/RSSIs posted to
+ *    Google Geolocation API (`/geolocation/v1/geolocate`) or zero-key BeaconDB (`considerIp = false`)
+ *    plus RSSI-weighted local Room fingerprint trilateration (50–100m target).
+ * 4. **Cell Tower Triangulation:** LTE/GSM/WCDMA/5G-NR `TelephonyManager.allCellInfo` via
+ *    Play Services Low-Power + Geolocation API / BeaconDB (`considerIp = false`, ~300m).
+ * 5. **Cached Fallback:** Recent non-IP `lastKnownGps` / Room coordinate preserving original
+ *    timestamp and accuracy so the map pin never jumps 25km+ away when all RF lookups fail.
+ * 6. **IP Estimate:** Server-side HTTPS IP geolocation strictly as a last automated resort.
+ * 7. **Manual Pin:** User-selected map coordinate ([recordManualLocation]) when Location is off.
  */
 @Singleton
 class GeoFallbackEngine @Inject constructor(

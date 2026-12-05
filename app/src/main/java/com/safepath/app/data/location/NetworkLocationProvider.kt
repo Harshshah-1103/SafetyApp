@@ -20,14 +20,19 @@ import androidx.core.location.LocationManagerCompat
 import com.google.android.gms.location.FusedLocationProviderClient
 import com.google.android.gms.location.Priority
 import com.google.android.gms.tasks.CancellationTokenSource
+import com.safepath.app.BuildConfig
 import com.safepath.app.data.local.dao.FingerprintDao
 import com.safepath.app.data.local.dao.LocationDao
 import com.safepath.app.data.local.entity.FingerprintEntity
 import com.safepath.app.data.remote.api.BeaconDbApiService
+import com.safepath.app.data.remote.api.GoogleGeolocationApiService
 import com.safepath.app.data.remote.api.IpGeolocationApiService
 import com.safepath.app.data.remote.dto.BeaconDbCellTower
 import com.safepath.app.data.remote.dto.BeaconDbRequest
 import com.safepath.app.data.remote.dto.BeaconDbWifiAp
+import com.safepath.app.data.remote.dto.GoogleCellTower
+import com.safepath.app.data.remote.dto.GoogleGeolocationRequest
+import com.safepath.app.data.remote.dto.GoogleWifiAccessPoint
 import com.safepath.app.domain.location.LocationProvider
 import com.safepath.app.domain.model.LocationPayload
 import com.safepath.app.domain.model.LocationSource
@@ -69,6 +74,7 @@ class NetworkLocationProvider @Inject constructor(
     private val locationDao: LocationDao,
     private val fingerprintDao: FingerprintDao,
     private val beaconDbApiService: BeaconDbApiService,
+    private val googleGeolocationApiService: GoogleGeolocationApiService,
     private val ipGeolocationApiService: IpGeolocationApiService,
     private val connectivityObserver: ConnectivityObserver
 ) : LocationProvider {
@@ -274,14 +280,30 @@ class NetworkLocationProvider @Inject constructor(
         wifiSignals: List<RawNetworkSignal>,
         now: Long
     ): ResolvedCoord? {
-        val beaconWifiAps = collectBeaconDbWifiAps()
-        val beaconFix = if (beaconWifiAps.size >= 2) {
-            queryBeaconDb(BeaconDbRequest(considerIp = false, wifiAccessPoints = beaconWifiAps), now)
+        val wifiAps = collectBeaconDbWifiAps()
+        val googleFix = if (BuildConfig.GEOLOCATION_API_KEY.isNotBlank() && wifiAps.isNotEmpty()) {
+            val googleReq = GoogleGeolocationRequest(
+                considerIp = false,
+                wifiAccessPoints = wifiAps.map { ap ->
+                    GoogleWifiAccessPoint(
+                        macAddress = ap.macAddress,
+                        signalStrength = ap.signalStrength,
+                        age = ap.age,
+                        channel = ap.channel
+                    )
+                }
+            )
+            queryGoogleGeolocation(googleReq, defaultAccuracy = 50f, now = now)
+                ?.takeIf { it.accuracy <= MAX_WIFI_ACCURACY_METERS }
+        } else null
+
+        val beaconFix = if (googleFix == null && wifiAps.size >= 2) {
+            queryBeaconDb(BeaconDbRequest(considerIp = false, wifiAccessPoints = wifiAps), now)
                 ?.takeIf { it.accuracy <= MAX_WIFI_ACCURACY_METERS }
         } else null
 
         val localWeighted = resolveWeightedWifiFingerprint(wifiSignals, now)
-        return listOfNotNull(beaconFix, localWeighted).minByOrNull { it.accuracy }
+        return listOfNotNull(googleFix, beaconFix, localWeighted).minByOrNull { it.accuracy }
     }
 
     private suspend fun resolveWeightedWifiFingerprint(
@@ -343,6 +365,27 @@ class NetworkLocationProvider @Inject constructor(
     private suspend fun resolveBeaconDbCellPosition(now: Long): ResolvedCoord? {
         val towers = collectBeaconDbCellTowers()
         if (towers.isEmpty()) return null
+
+        if (BuildConfig.GEOLOCATION_API_KEY.isNotBlank()) {
+            val googleReq = GoogleGeolocationRequest(
+                radioType = towers.firstOrNull()?.radioType,
+                considerIp = false,
+                cellTowers = towers.map { tower ->
+                    GoogleCellTower(
+                        cellId = tower.cellId,
+                        locationAreaCode = tower.locationAreaCode,
+                        mobileCountryCode = tower.mobileCountryCode,
+                        mobileNetworkCode = tower.mobileNetworkCode,
+                        age = tower.age,
+                        signalStrength = tower.signalStrength
+                    )
+                }
+            )
+            queryGoogleGeolocation(googleReq, defaultAccuracy = 300f, now = now)
+                ?.takeIf { it.accuracy <= MAX_CELL_ACCURACY_METERS }
+                ?.let { return it }
+        }
+
         return queryBeaconDb(BeaconDbRequest(considerIp = false, cellTowers = towers), now)
             ?.takeIf { it.accuracy <= MAX_CELL_ACCURACY_METERS }
     }
@@ -402,6 +445,25 @@ class NetworkLocationProvider @Inject constructor(
             accuracy = DEFAULT_IP_ACCURACY_METERS,
             timestamp = now
         )
+    }
+
+    private suspend fun queryGoogleGeolocation(
+        request: GoogleGeolocationRequest,
+        defaultAccuracy: Float,
+        now: Long
+    ): ResolvedCoord? {
+        val key = BuildConfig.GEOLOCATION_API_KEY
+        if (key.isBlank()) return null
+        val response = withTimeoutOrNull(5_000L) {
+            runCatching { googleGeolocationApiService.geolocate(key, request) }.getOrNull()
+        } ?: return null
+
+        if (!response.isSuccessful) return null
+        val body = response.body() ?: return null
+        val loc = body.location ?: return null
+        if (!isValidCoord(loc.lat, loc.lng)) return null
+        val acc = (body.accuracy ?: defaultAccuracy.toDouble()).toFloat()
+        return ResolvedCoord(loc.lat, loc.lng, acc, now)
     }
 
     private suspend fun queryBeaconDb(request: BeaconDbRequest, now: Long): ResolvedCoord? {
@@ -673,7 +735,23 @@ class NetworkLocationProvider @Inject constructor(
                             )
                         } else null
                     }
-                    else -> null
+                    else -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && info is CellInfoNr) {
+                        val id = info.cellIdentity as? CellIdentityNr ?: return@mapNotNull null
+                        val mcc = id.mccString?.toIntOrNull() ?: return@mapNotNull null
+                        val mnc = id.mncString?.toIntOrNull() ?: return@mapNotNull null
+                        val nci = id.nci
+                        val tac = id.tac
+                        if (mcc in 1..999 && mnc in 0..999 && nci > 0L && nci != Long.MAX_VALUE && tac >= 0 && tac != Int.MAX_VALUE) {
+                            BeaconDbCellTower(
+                                radioType = "nr",
+                                mobileCountryCode = mcc,
+                                mobileNetworkCode = mnc,
+                                locationAreaCode = tac,
+                                cellId = nci,
+                                signalStrength = info.cellSignalStrength.dbm
+                            )
+                        } else null
+                    } else null
                 }
             }
         }.getOrDefault(emptyList())

@@ -1,27 +1,31 @@
 package com.safepath.app
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.Surface
-import androidx.compose.ui.Modifier
-import com.safepath.app.presentation.navigation.SafePathNavGraph
-import com.safepath.app.presentation.theme.SafePathTheme
+import com.safepath.app.presentation.permission.PermissionActivity
+import com.safepath.app.presentation.setup.ChildSetupActivity
+import com.safepath.app.util.PermissionHelper
 import dagger.hilt.android.AndroidEntryPoint
 
+/**
+ * Legacy entry router delegating to [PermissionActivity] until "Always Allow" is granted,
+ * then opening [ChildSetupActivity].
+ */
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
-        setContent {
-            SafePathTheme {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    SafePathNavGraph()
-                }
-            }
+        val destination = if (PermissionHelper.hasAllRequiredLocationPermissions(this)) {
+            ChildSetupActivity::class.java
+        } else {
+            PermissionActivity::class.java
         }
+        startActivity(
+            Intent(this, destination).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+            }
+        )
+        finish()
     }
 }

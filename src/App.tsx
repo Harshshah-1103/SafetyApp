@@ -223,7 +223,7 @@ export default function App() {
               <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
                 <div className="space-y-1.5 max-w-2xl">
                   <h1 className="text-xl lg:text-2xl font-bold tracking-tight text-slate-900 text-balance">
-                    SafePath 4-Priority Geo-Fallback &amp; Live Two-Phone Sync
+                    SafePath Geo-Fallback, Always-Allow Gate &amp; Live Two-Phone Sync
                   </h1>
                   <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums">
                     <span>{REPO_FILES.length} Android &amp; CI files</span>
@@ -232,7 +232,7 @@ export default function App() {
                     <span aria-hidden="true">·</span>
                     <span>GPS &gt; Fused &gt; Wi-Fi &gt; Cell &gt; Cached &gt; IP &gt; Manual</span>
                     <span aria-hidden="true">·</span>
-                    <span>100-Point Room Queue + Free Firestore Sync</span>
+                    <span>Always-Allow Gate + 100-Point Room Queue</span>
                   </div>
                 </div>
 

@@ -2,6 +2,7 @@ package com.safepath.app.di
 
 import com.safepath.app.data.remote.MockSafePathInterceptor
 import com.safepath.app.data.remote.api.BeaconDbApiService
+import com.safepath.app.data.remote.api.GoogleGeolocationApiService
 import com.safepath.app.data.remote.api.IpGeolocationApiService
 import com.safepath.app.data.remote.api.SafePathApiService
 import dagger.Module
@@ -59,4 +60,14 @@ object NetworkModule {
             .addConverterFactory(GsonConverterFactory.create())
             .build()
             .create(IpGeolocationApiService::class.java)
+
+    @Provides
+    @Singleton
+    fun provideGoogleGeolocationApiService(client: OkHttpClient): GoogleGeolocationApiService =
+        Retrofit.Builder()
+            .baseUrl("https://www.googleapis.com/")
+            .client(client)
+            .addConverterFactory(GsonConverterFactory.create())
+            .build()
+            .create(GoogleGeolocationApiService::class.java)
 }

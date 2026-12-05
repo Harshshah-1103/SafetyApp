@@ -20,6 +20,11 @@ android {
         vectorDrawables {
             useSupportLibrary = true
         }
+
+        val geolocationKey = (project.findProperty("GEOLOCATION_API_KEY") as? String)
+            ?: System.getenv("GEOLOCATION_API_KEY")
+            ?: ""
+        buildConfigField("String", "GEOLOCATION_API_KEY", "\"$geolocationKey\"")
     }
 
     buildTypes {

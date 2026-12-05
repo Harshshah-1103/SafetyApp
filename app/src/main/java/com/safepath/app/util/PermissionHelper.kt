@@ -26,6 +26,10 @@ object PermissionHelper {
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) ==
             PackageManager.PERMISSION_GRANTED
 
+    /** Gate check verifying both foreground precision and "Always Allow" background permission. */
+    fun hasAllRequiredLocationPermissions(context: Context): Boolean =
+        hasForegroundLocationPermission(context) && hasBackgroundLocationPermission(context)
+
     fun hasNotificationPermission(context: Context): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
