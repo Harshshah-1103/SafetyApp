@@ -3,10 +3,12 @@ package com.safepath.app.data.location
 import android.annotation.SuppressLint
 import android.content.Context
 import android.location.Location
+import android.location.LocationListener
 import android.location.LocationManager
 import android.net.wifi.WifiManager
 import android.os.Build
-import android.os.CancellationSignal
+import android.os.Bundle
+import android.os.Looper
 import android.os.SystemClock
 import android.telephony.CellIdentityNr
 import android.telephony.CellInfoGsm
@@ -14,7 +16,6 @@ import android.telephony.CellInfoLte
 import android.telephony.CellInfoNr
 import android.telephony.CellInfoWcdma
 import android.telephony.TelephonyManager
-import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
 import com.google.android.gms.location.FusedLocationProviderClient
 import com.google.android.gms.location.Priority
@@ -320,12 +321,15 @@ class NetworkLocationProvider @Inject constructor(
         val centroidLat = sumLat / sumWeights
         val centroidLng = sumLng / sumWeights
         val distResult = FloatArray(1)
-        val maxSpread = matches.maxOf { entity ->
+        var maxSpread = 0f
+        var baseAccuracy = Float.MAX_VALUE
+        for (entity in matches) {
             Location.distanceBetween(centroidLat, centroidLng, entity.latitude, entity.longitude, distResult)
-            distResult[0]
+            if (distResult[0] > maxSpread) maxSpread = distResult[0]
+            if (entity.accuracy < baseAccuracy) baseAccuracy = entity.accuracy
         }
-        val baseAccuracy = matches.minOf { it.accuracy }
-        val honestAccuracy = maxOf(baseAccuracy, (maxSpread * 0.6f) + 25f)
+        if (baseAccuracy == Float.MAX_VALUE) baseAccuracy = 50f
+        val honestAccuracy = kotlin.math.max(baseAccuracy, (maxSpread * 0.6f) + 25f)
             .coerceAtMost(MAX_WIFI_ACCURACY_METERS)
 
         return ResolvedCoord(
@@ -369,7 +373,7 @@ class NetworkLocationProvider @Inject constructor(
 
         return candidates
             .filter { cand ->
-                cand.timestamp > 0L && (now - cand.timestamp) in 0..MAX_RECENT_CACHE_AGE_MS
+                cand.timestamp > 0L && (now - cand.timestamp) in 0L..MAX_RECENT_CACHE_AGE_MS
             }
             .maxByOrNull { it.timestamp }
     }
@@ -447,15 +451,34 @@ class NetworkLocationProvider @Inject constructor(
 
         val current = withTimeoutOrNull(timeoutMs) {
             suspendCancellableCoroutine<Location?> { cont ->
-                val cancelSignal = CancellationSignal()
-                cont.invokeOnCancellation { cancelSignal.cancel() }
-                LocationManagerCompat.getCurrentLocation(
-                    lm,
-                    LocationManager.NETWORK_PROVIDER,
-                    cancelSignal,
-                    ContextCompat.getMainExecutor(context)
-                ) { loc ->
-                    if (cont.isActive) cont.resume(loc)
+                val listener = object : LocationListener {
+                    override fun onLocationChanged(location: Location) {
+                        runCatching { lm.removeUpdates(this) }
+                        if (cont.isActive) cont.resume(location)
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+                    override fun onProviderEnabled(provider: String) {}
+                    override fun onProviderDisabled(provider: String) {
+                        runCatching { lm.removeUpdates(this) }
+                        if (cont.isActive) cont.resume(null)
+                    }
+                }
+                cont.invokeOnCancellation {
+                    runCatching { lm.removeUpdates(listener) }
+                }
+                val requested = runCatching {
+                    lm.requestLocationUpdates(
+                        LocationManager.NETWORK_PROVIDER,
+                        0L,
+                        0f,
+                        listener,
+                        Looper.getMainLooper()
+                    )
+                }.isSuccess
+                if (!requested && cont.isActive) {
+                    cont.resume(null)
                 }
             }
         }

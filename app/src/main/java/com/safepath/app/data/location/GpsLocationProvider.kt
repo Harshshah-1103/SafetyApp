@@ -98,7 +98,7 @@ class GpsLocationProvider @Inject constructor(
                 val ageMs = if (fixTime > 0L) System.currentTimeMillis() - fixTime else Long.MAX_VALUE
                 val acc = if (lastLoc.hasAccuracy()) lastLoc.accuracy else 50f
 
-                if (ageMs in 0..MAX_FRESH_GPS_AGE_MS && acc <= 50f && !receivedHighAccuracyFix.get()) {
+                if (ageMs in 0L..MAX_FRESH_GPS_AGE_MS && acc <= 50f && !receivedHighAccuracyFix.get()) {
                     trySend(
                         LocationPayload(
                             deviceId = deviceId,
@@ -113,7 +113,7 @@ class GpsLocationProvider @Inject constructor(
                         )
                     )
                     emittedFreshInitial = true
-                } else if (ageMs in 0..MAX_INITIAL_CACHED_AGE_MS && acc <= 500f && !receivedHighAccuracyFix.get()) {
+                } else if (ageMs in 0L..MAX_INITIAL_CACHED_AGE_MS && acc <= 500f && !receivedHighAccuracyFix.get()) {
                     trySend(
                         LocationPayload(
                             deviceId = deviceId,

@@ -181,7 +181,7 @@ fun ParentDashboardScreen(
                     latestLocation = state.latestLocation,
                     history = state.historyLast24h,
                     onSelectManualLocation = if (!state.isViewingRemoteDevice) {
-                        viewModel::setManualLocation
+                        { lat, lng -> viewModel.setManualLocation(lat, lng) }
                     } else null
                 )
             }

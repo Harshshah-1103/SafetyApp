@@ -28,7 +28,7 @@ interface LocationDao {
     suspend fun getLatestValid(): LocationEntity?
 
     @Query("SELECT * FROM locations WHERE (latitude != 0.0 OR longitude != 0.0) AND source != 'IP' AND accuracy <= :maxAccuracy ORDER BY timestamp DESC LIMIT 1")
-    suspend fun getLatestAccurate(maxAccuracy: Float = 500f): LocationEntity?
+    suspend fun getLatestAccurate(maxAccuracy: Float): LocationEntity?
 
     @Query("SELECT * FROM locations WHERE source = 'GPS' AND (latitude != 0.0 OR longitude != 0.0) ORDER BY timestamp DESC LIMIT 1")
     suspend fun getLastKnownGps(): LocationEntity?

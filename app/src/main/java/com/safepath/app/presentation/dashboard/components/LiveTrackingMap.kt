@@ -25,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,6 +77,8 @@ fun LiveTrackingMap(
         if (points.isEmpty()) null else computeBounds(points, expandForPick = isPickMode)
     }
 
+    val currentOnSelectManualLocation by rememberUpdatedState(onSelectManualLocation)
+
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -83,23 +86,25 @@ fun LiveTrackingMap(
             .clip(RoundedCornerShape(16.dp))
             .background(Color(0xFFE6F0EE))
             .onSizeChanged { canvasSize = it }
-            .pointerInput(isPickMode, bounds, canvasSize, onSelectManualLocation) {
-                if (!isPickMode || onSelectManualLocation == null) return@pointerInput
-                detectTapGestures { offset ->
-                    val b = bounds
-                    if (b == null) {
-                        showManualDialog = true
-                        return@detectTapGestures
+            .pointerInput(isPickMode, bounds) {
+                val callback = currentOnSelectManualLocation
+                if (isPickMode && callback != null) {
+                    detectTapGestures { offset ->
+                        val b = bounds
+                        if (b == null) {
+                            showManualDialog = true
+                        } else {
+                            val padPx = with(density) { 40.dp.toPx() }
+                            val usableW = (canvasSize.width - padPx * 2).coerceAtLeast(1f)
+                            val usableH = (canvasSize.height - padPx * 2).coerceAtLeast(1f)
+                            val nx = ((offset.x - padPx) / usableW).coerceIn(0f, 1f)
+                            val ny = ((offset.y - padPx) / usableH).coerceIn(0f, 1f)
+                            val tappedLng = b.minLng + nx * b.lngSpan
+                            val tappedLat = b.minLat + (1f - ny) * b.latSpan
+                            callback(tappedLat, tappedLng)
+                            isPickMode = false
+                        }
                     }
-                    val padPx = with(density) { 40.dp.toPx() }
-                    val usableW = (canvasSize.width - padPx * 2).coerceAtLeast(1f)
-                    val usableH = (canvasSize.height - padPx * 2).coerceAtLeast(1f)
-                    val nx = ((offset.x - padPx) / usableW).coerceIn(0f, 1f)
-                    val ny = ((offset.y - padPx) / usableH).coerceIn(0f, 1f)
-                    val tappedLng = b.minLng + nx * b.lngSpan
-                    val tappedLat = b.minLat + (1f - ny) * b.latSpan
-                    onSelectManualLocation(tappedLat, tappedLng)
-                    isPickMode = false
                 }
             }
     ) {
@@ -304,10 +309,16 @@ private data class MapBounds(
 )
 
 private fun computeBounds(points: List<LocationPayload>, expandForPick: Boolean): MapBounds {
-    val rawMinLat = points.minOf { it.latitude }
-    val rawMaxLat = points.maxOf { it.latitude }
-    val rawMinLng = points.minOf { it.longitude }
-    val rawMaxLng = points.maxOf { it.longitude }
+    var rawMinLat = Double.POSITIVE_INFINITY
+    var rawMaxLat = Double.NEGATIVE_INFINITY
+    var rawMinLng = Double.POSITIVE_INFINITY
+    var rawMaxLng = Double.NEGATIVE_INFINITY
+    for (p in points) {
+        if (p.latitude < rawMinLat) rawMinLat = p.latitude
+        if (p.latitude > rawMaxLat) rawMaxLat = p.latitude
+        if (p.longitude < rawMinLng) rawMinLng = p.longitude
+        if (p.longitude > rawMaxLng) rawMaxLng = p.longitude
+    }
     val minSpan = if (expandForPick) 0.008 else 0.002
     val latSpan = (rawMaxLat - rawMinLat).coerceAtLeast(minSpan)
     val lngSpan = (rawMaxLng - rawMinLng).coerceAtLeast(minSpan)
