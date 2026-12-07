@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.location.LocationManager
+import android.os.Build
 import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.isActive
@@ -72,6 +74,7 @@ class GeoFallbackEngine @Inject constructor(
     private var lastFallbackSwitchTimestamp: Long = 0L
     private var lastCachedUploadTimestamp: Long = 0L
     private var lastCachedSignature: String? = null
+    private val refreshSignal = MutableStateFlow(0)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     fun start(scope: CoroutineScope, deviceId: String) {
@@ -86,15 +89,20 @@ class GeoFallbackEngine @Inject constructor(
             }
 
             launch {
-                observeGpsHardwareChanges().collect { gpsEnabled ->
+                observeLocationModeChanges().collect { (gpsEnabled, osLocationOn) ->
                     val now = System.currentTimeMillis()
                     if (gpsEnabled) {
                         lastGpsFixTimestamp = now
                     } else {
                         lastFallbackSwitchTimestamp = now
-                        lastCachedSignature = null
                     }
+                    lastCachedSignature = null
                     useGpsStrategy.value = gpsEnabled
+                    refreshSignal.value += 1
+                    updateState(online = connectivityObserver.isCurrentlyOnline(), pending = 0)
+                    if (!osLocationOn || gpsEnabled) {
+                        locationRepository.syncDeviceStatus(deviceId)
+                    }
                 }
             }
 
@@ -138,7 +146,7 @@ class GeoFallbackEngine @Inject constructor(
                 }
             }
 
-            useGpsStrategy
+            combine(useGpsStrategy, refreshSignal) { shouldUseGps, _ -> shouldUseGps }
                 .flatMapLatest { shouldUseGps ->
                     currentStrategy = if (shouldUseGps && gpsProvider.isAvailable()) {
                         gpsProvider
@@ -151,6 +159,12 @@ class GeoFallbackEngine @Inject constructor(
                 }
                 .collect { payload -> handleIncomingFix(payload) }
         }
+    }
+
+    fun requestImmediateRefresh() {
+        lastFallbackSwitchTimestamp = 0L
+        lastCachedSignature = null
+        refreshSignal.value += 1
     }
 
     fun stop() {
@@ -257,17 +271,28 @@ class GeoFallbackEngine @Inject constructor(
         }
     }
 
-    private fun observeGpsHardwareChanges(): Flow<Boolean> = callbackFlow {
-        trySend(gpsProvider.isAvailable())
+    private fun observeLocationModeChanges(): Flow<Pair<Boolean, Boolean>> = callbackFlow {
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        fun snapshot(): Pair<Boolean, Boolean> {
+            val gpsOn = gpsProvider.isAvailable()
+            val osOn = lm != null && runCatching { LocationManagerCompat.isLocationEnabled(lm) }.getOrDefault(false)
+            return Pair(gpsOn, osOn)
+        }
+        trySend(snapshot())
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
-                trySend(gpsProvider.isAvailable())
+                trySend(snapshot())
+            }
+        }
+        val filter = IntentFilter(LocationManager.PROVIDERS_CHANGED_ACTION).apply {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                addAction(LocationManager.MODE_CHANGED_ACTION)
             }
         }
         ContextCompat.registerReceiver(
             context,
             receiver,
-            IntentFilter(LocationManager.PROVIDERS_CHANGED_ACTION),
+            filter,
             ContextCompat.RECEIVER_EXPORTED
         )
         awaitClose { context.unregisterReceiver(receiver) }

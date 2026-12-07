@@ -24,7 +24,8 @@ data class ChildSetupUiState(
     val hasForegroundLocation: Boolean = false,
     val hasBackgroundLocation: Boolean = false,
     val hasNotifications: Boolean = false,
-    val isBatteryUnrestricted: Boolean = false
+    val isBatteryUnrestricted: Boolean = false,
+    val isOsLocationEnabled: Boolean = true
 )
 
 @HiltViewModel
@@ -49,7 +50,8 @@ class ChildSetupViewModel @Inject constructor(
             hasForegroundLocation = PermissionHelper.hasForegroundLocationPermission(context),
             hasBackgroundLocation = PermissionHelper.hasBackgroundLocationPermission(context),
             hasNotifications = PermissionHelper.hasNotificationPermission(context),
-            isBatteryUnrestricted = PermissionHelper.isIgnoringBatteryOptimizations(context)
+            isBatteryUnrestricted = PermissionHelper.isIgnoringBatteryOptimizations(context),
+            isOsLocationEnabled = PermissionHelper.isOsLocationEnabled(context)
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChildSetupUiState())
 

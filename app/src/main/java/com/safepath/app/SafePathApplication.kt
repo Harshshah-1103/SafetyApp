@@ -34,6 +34,7 @@ class SafePathApplication : Application(), Configuration.Provider {
      */
     private fun registerSafetyChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(NotificationManager::class.java) ?: return
             val channel = NotificationChannel(
                 LocationTrackerService.NOTIFICATION_CHANNEL_ID,
                 getString(R.string.notification_channel_name),
@@ -44,7 +45,16 @@ class SafePathApplication : Application(), Configuration.Provider {
                 enableLights(false)
                 enableVibration(false)
             }
-            getSystemService(NotificationManager::class.java)?.createNotificationChannel(channel)
+            val alertChannel = NotificationChannel(
+                LocationTrackerService.ALERT_CHANNEL_ID,
+                getString(R.string.notification_alert_channel_name),
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = getString(R.string.notification_alert_channel_description)
+                setShowBadge(true)
+            }
+            nm.createNotificationChannel(channel)
+            nm.createNotificationChannel(alertChannel)
         }
     }
 }

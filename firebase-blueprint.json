@@ -42,6 +42,10 @@
           "type": "boolean",
           "description": "Whether GPS hardware provider is enabled."
         },
+        "isOsLocationEnabled": {
+          "type": "boolean",
+          "description": "Whether Android system-wide Location Services toggle is enabled."
+        },
         "isTrackingActive": {
           "type": "boolean",
           "description": "Whether LocationTrackerService is actively running."
@@ -70,6 +74,7 @@
         "source",
         "batteryLevel",
         "isGpsEnabled",
+        "isOsLocationEnabled",
         "isTrackingActive",
         "signalCount",
         "createdAt",
@@ -140,6 +145,59 @@
         "rawNetworkData",
         "createdAt"
       ]
+    },
+    "DeviceCommand": {
+      "title": "DeviceCommand",
+      "description": "Parent-initiated prompt requesting the child user to re-enable Android Location Services.",
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "pattern": "^SP-[A-Z0-9]{4}-[A-Z0-9]{4}$",
+          "minLength": 12,
+          "maxLength": 16,
+          "description": "Target child device pairing ID."
+        },
+        "commandId": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Bounded command identifier (location_enable)."
+        },
+        "action": {
+          "type": "string",
+          "enum": ["ENABLE_LOCATION"],
+          "description": "Prompt action requested by the parent dashboard."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["PENDING", "ACKNOWLEDGED"],
+          "description": "Lifecycle state of the child location-enable prompt."
+        },
+        "requestedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the requesting parent."
+        },
+        "requestedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest parent request."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest status transition."
+        }
+      },
+      "required": [
+        "deviceId",
+        "commandId",
+        "action",
+        "status",
+        "requestedByUid",
+        "requestedAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -150,6 +208,10 @@
     "/devices/{deviceId}/locations/{locationId}": {
       "schema": { "$ref": "#/entities/DeviceLocation" },
       "description": "Time-ordered telemetry history subcollection for a paired device."
+    },
+    "/devices/{deviceId}/commands/{commandId}": {
+      "schema": { "$ref": "#/entities/DeviceCommand" },
+      "description": "Parent-to-child prompt subcollection for requesting Android Location activation."
     }
   }
 }

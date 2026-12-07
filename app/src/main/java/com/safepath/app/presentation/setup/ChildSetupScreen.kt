@@ -165,6 +165,18 @@ fun ChildSetupScreen(
                             notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         }
                     }
+                    PermissionRow(
+                        title = "Device Location (System Toggle)",
+                        subtitle = "Required for Wi-Fi BSSID & Cell Tower precision",
+                        granted = state.isOsLocationEnabled
+                    ) {
+                        val hostActivity = context as? ChildSetupActivity
+                        if (hostActivity != null) {
+                            hostActivity.promptTurnOnLocation()
+                        } else {
+                            context.startActivity(PermissionHelper.buildLocationSettingsIntent())
+                        }
+                    }
                     PermissionRow("Unrestricted Battery", "Prevents Doze from killing tracking", state.isBatteryUnrestricted) {
                         context.startActivity(PermissionHelper.buildBatteryOptimizationIntent(context))
                     }

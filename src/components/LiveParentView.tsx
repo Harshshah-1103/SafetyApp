@@ -7,8 +7,10 @@ import {
   onSnapshot,
   orderBy,
   query,
+  serverTimestamp,
+  setDoc,
 } from 'firebase/firestore';
-import { Link2, LogIn, LogOut, MapPin, ShieldCheck } from 'lucide-react';
+import { BellRing, Link2, LogIn, LogOut, MapPin, ShieldCheck } from 'lucide-react';
 import {
   auth,
   db,
@@ -26,6 +28,7 @@ interface RemoteProfile {
   source: string;
   batteryLevel: number;
   isGpsEnabled: boolean;
+  isOsLocationEnabled?: boolean;
   isTrackingActive: boolean;
   signalCount: number;
 }
@@ -49,6 +52,9 @@ export function LiveParentView() {
   const [linkedCode, setLinkedCode] = useState('');
   const [profile, setProfile] = useState<RemoteProfile | null>(null);
   const [history, setHistory] = useState<RemoteFix[]>([]);
+  const [commandStatus, setCommandStatus] = useState<'IDLE' | 'PENDING' | 'ACKNOWLEDGED'>('IDLE');
+  const [sendingRequest, setSendingRequest] = useState(false);
+  const [requestNotice, setRequestNotice] = useState('');
   const [asyncError, setAsyncError] = useState<Error | null>(null);
   const [statusMessage, setStatusMessage] = useState('');
 
@@ -68,6 +74,7 @@ export function LiveParentView() {
     if (!authReady || !user || !DEVICE_ID_REGEX.test(linkedCode)) {
       setProfile(null);
       setHistory([]);
+      setCommandStatus('IDLE');
       return;
     }
 
@@ -127,6 +134,58 @@ export function LiveParentView() {
     };
   }, [authReady, user, linkedCode]);
 
+  const hasProfile = profile !== null;
+  useEffect(() => {
+    if (!authReady || !user || !hasProfile || !DEVICE_ID_REGEX.test(linkedCode)) {
+      return;
+    }
+    const commandPath = `devices/${linkedCode}/commands/location_enable`;
+    const unsubCommand = onSnapshot(
+      doc(db, 'devices', linkedCode, 'commands', 'location_enable'),
+      (snap) => {
+        if (!snap.exists()) {
+          setCommandStatus('IDLE');
+          return;
+        }
+        const status = snap.data()?.status;
+        if (status === 'PENDING') setCommandStatus('PENDING');
+        else if (status === 'ACKNOWLEDGED') setCommandStatus('ACKNOWLEDGED');
+        else setCommandStatus('IDLE');
+      },
+      (err) => {
+        try {
+          handleFirestoreError(err, OperationType.GET, commandPath);
+        } catch (wrapped) {
+          setAsyncError(wrapped as Error);
+        }
+      }
+    );
+    return () => unsubCommand();
+  }, [authReady, user, hasProfile, linkedCode]);
+
+  async function handleRequestEnableLocation() {
+    if (!user || !DEVICE_ID_REGEX.test(linkedCode) || sendingRequest) return;
+    const commandPath = `devices/${linkedCode}/commands/location_enable`;
+    setSendingRequest(true);
+    setRequestNotice('');
+    try {
+      await setDoc(doc(db, 'devices', linkedCode, 'commands', 'location_enable'), {
+        deviceId: linkedCode,
+        commandId: 'location_enable',
+        action: 'ENABLE_LOCATION',
+        status: 'PENDING',
+        requestedByUid: user.uid,
+        requestedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      setRequestNotice('Prompt sent. The child device will receive a 1-tap Turn On Location alert.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, commandPath);
+    } finally {
+      setSendingRequest(false);
+    }
+  }
+
   function handlePairSubmit(e: React.FormEvent) {
     e.preventDefault();
     const cleaned = codeInput.trim().toUpperCase();
@@ -135,6 +194,7 @@ export function LiveParentView() {
       return;
     }
     setStatusMessage('');
+    setRequestNotice('');
     setLinkedCode(cleaned);
   }
 
@@ -224,6 +284,7 @@ export function LiveParentView() {
         const displayLat = fallbackFix ? fallbackFix.latitude : profile.latitude;
         const displayLng = fallbackFix ? fallbackFix.longitude : profile.longitude;
         const displayAccuracy = fallbackFix ? fallbackFix.accuracy : profile.accuracy;
+        const isOsLocationOn = profile.isOsLocationEnabled ?? true;
 
         return (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -262,10 +323,49 @@ export function LiveParentView() {
                 <dd className="tabular-nums text-slate-900">{profile.batteryLevel}%</dd>
               </div>
               <div className="py-2.5 flex justify-between">
+                <dt className="text-slate-500">System Location</dt>
+                <dd className={isOsLocationOn ? 'font-medium text-teal-800' : 'font-semibold text-rose-700'}>
+                  {isOsLocationOn ? 'On' : 'Turned Off'}
+                </dd>
+              </div>
+              <div className="py-2.5 flex justify-between">
                 <dt className="text-slate-500">GPS Hardware</dt>
                 <dd className="text-slate-900">{profile.isGpsEnabled ? 'Enabled' : 'Network Fallback'}</dd>
               </div>
             </dl>
+
+            {(!isOsLocationOn || !profile.isGpsEnabled) && (
+              <div className="space-y-2 pt-1">
+                <button
+                  type="button"
+                  onClick={handleRequestEnableLocation}
+                  disabled={sendingRequest}
+                  className={`inline-flex items-center justify-center gap-2 w-full px-4 py-2 text-xs font-semibold text-white rounded-lg transition-colors cursor-pointer disabled:opacity-60 ${
+                    !isOsLocationOn
+                      ? 'bg-rose-600 hover:bg-rose-700'
+                      : 'bg-slate-900 hover:bg-slate-800'
+                  }`}
+                >
+                  <BellRing className="w-4 h-4" />
+                  <span>
+                    {sendingRequest
+                      ? 'Sending Alert...'
+                      : commandStatus === 'PENDING'
+                        ? 'Re-Send Turn On Location Alert'
+                        : 'Ask Child to Turn On Location'}
+                  </span>
+                </button>
+                {commandStatus === 'PENDING' && (
+                  <p className="text-[11px] text-amber-700">
+                    Waiting for child device to tap Turn On Location.
+                  </p>
+                )}
+                {requestNotice && (
+                  <p className="text-[11px] text-slate-600">{requestNotice}</p>
+                )}
+              </div>
+            )}
+
             <a
               href={`https://maps.google.com/?q=${displayLat},${displayLng}`}
               target="_blank"

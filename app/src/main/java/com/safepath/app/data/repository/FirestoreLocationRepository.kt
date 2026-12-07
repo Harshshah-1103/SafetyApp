@@ -3,6 +3,7 @@ package com.safepath.app.data.repository
 import android.content.Context
 import android.location.LocationManager
 import android.util.Log
+import androidx.core.location.LocationManagerCompat
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -10,6 +11,7 @@ import com.google.firebase.firestore.Query
 import com.safepath.app.data.local.dao.LocationDao
 import com.safepath.app.data.local.entity.toDomain
 import com.safepath.app.data.local.entity.toEntity
+import com.safepath.app.data.location.BatteryStatusProvider
 import com.safepath.app.domain.model.DeviceHealth
 import com.safepath.app.domain.model.LocationPayload
 import com.safepath.app.domain.model.LocationSource
@@ -35,6 +37,7 @@ import javax.inject.Singleton
 class FirestoreLocationRepository @Inject constructor(
     @ApplicationContext private val context: Context,
     private val locationDao: LocationDao,
+    private val batteryStatusProvider: BatteryStatusProvider,
     private val firestore: FirebaseFirestore,
     private val auth: FirebaseAuth
 ) : LocationRepository {
@@ -88,6 +91,8 @@ class FirestoreLocationRepository @Inject constructor(
 
             val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
             val gpsEnabled = lm?.isProviderEnabled(LocationManager.GPS_PROVIDER) == true
+            val osLocationEnabled = lm != null &&
+                runCatching { LocationManagerCompat.isLocationEnabled(lm) }.getOrDefault(false)
 
             if (!existing.exists()) {
                 val createMap = hashMapOf<String, Any>(
@@ -99,6 +104,7 @@ class FirestoreLocationRepository @Inject constructor(
                     "source" to payload.source.name,
                     "batteryLevel" to payload.batteryLevel,
                     "isGpsEnabled" to gpsEnabled,
+                    "isOsLocationEnabled" to osLocationEnabled,
                     "isTrackingActive" to true,
                     "signalCount" to payload.rawNetworkData.size.coerceAtMost(50),
                     "createdAt" to FieldValue.serverTimestamp(),
@@ -120,6 +126,7 @@ class FirestoreLocationRepository @Inject constructor(
                     "source" to if (hasAccurateExisting && incomingIsCoarseIp) prevSource else payload.source.name,
                     "batteryLevel" to payload.batteryLevel,
                     "isGpsEnabled" to gpsEnabled,
+                    "isOsLocationEnabled" to osLocationEnabled,
                     "isTrackingActive" to true,
                     "signalCount" to payload.rawNetworkData.size.coerceAtMost(50),
                     "updatedAt" to FieldValue.serverTimestamp()
@@ -167,6 +174,145 @@ class FirestoreLocationRepository @Inject constructor(
             _cloudSyncErrorFlow.value = e.localizedMessage
             false
         }
+    }
+
+    override suspend fun syncDeviceStatus(deviceId: String): Boolean {
+        val uid = ensureSignedInUid() ?: return false
+        val cleanId = deviceId.trim().uppercase()
+        if (!DEVICE_ID_REGEX.matches(cleanId)) return false
+
+        return try {
+            val deviceRef = firestore.collection(COLLECTION_DEVICES).document(cleanId)
+            val existing = deviceRef.get().await()
+            val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+            val gpsEnabled = lm?.isProviderEnabled(LocationManager.GPS_PROVIDER) == true
+            val osLocationEnabled = lm != null &&
+                runCatching { LocationManagerCompat.isLocationEnabled(lm) }.getOrDefault(false)
+            val battery = batteryStatusProvider.getBatteryPercentage()
+
+            if (!existing.exists()) {
+                val latest = locationDao.getLatestValid()
+                val createMap = hashMapOf<String, Any>(
+                    "deviceId" to cleanId,
+                    "ownerUid" to uid,
+                    "latitude" to (latest?.latitude ?: 0.0),
+                    "longitude" to (latest?.longitude ?: 0.0),
+                    "accuracy" to (latest?.accuracy?.toDouble() ?: 100000.0),
+                    "source" to (latest?.source ?: LocationSource.CACHED.name),
+                    "batteryLevel" to battery,
+                    "isGpsEnabled" to gpsEnabled,
+                    "isOsLocationEnabled" to osLocationEnabled,
+                    "isTrackingActive" to true,
+                    "signalCount" to 0,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                deviceRef.set(createMap).await()
+            } else if (existing.getString("ownerUid") == uid) {
+                val statusUpdate = hashMapOf<String, Any>(
+                    "batteryLevel" to battery,
+                    "isGpsEnabled" to gpsEnabled,
+                    "isOsLocationEnabled" to osLocationEnabled,
+                    "isTrackingActive" to true,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                deviceRef.update(statusUpdate).await()
+            }
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "Device status sync failed: ${e.message}")
+            false
+        }
+    }
+
+    override suspend fun sendLocationEnableRequest(targetDeviceId: String): Boolean {
+        val uid = ensureSignedInUid() ?: return false
+        val cleanId = targetDeviceId.trim().uppercase()
+        if (!DEVICE_ID_REGEX.matches(cleanId)) return false
+
+        return try {
+            val commandRef = firestore.collection(COLLECTION_DEVICES)
+                .document(cleanId)
+                .collection(SUBCOLLECTION_COMMANDS)
+                .document(COMMAND_LOCATION_ENABLE)
+
+            val payload = hashMapOf<String, Any>(
+                "deviceId" to cleanId,
+                "commandId" to COMMAND_LOCATION_ENABLE,
+                "action" to "ENABLE_LOCATION",
+                "status" to "PENDING",
+                "requestedByUid" to uid,
+                "requestedAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            commandRef.set(payload).await()
+            _cloudSyncErrorFlow.value = null
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to send location enable request: ${e.message}")
+            _cloudSyncErrorFlow.value = e.localizedMessage
+            false
+        }
+    }
+
+    override suspend fun acknowledgeLocationEnableRequest(ownDeviceId: String) {
+        val uid = ensureSignedInUid() ?: return
+        val cleanId = ownDeviceId.trim().uppercase()
+        if (!DEVICE_ID_REGEX.matches(cleanId)) return
+
+        runCatching {
+            val deviceRef = firestore.collection(COLLECTION_DEVICES).document(cleanId)
+            val deviceSnap = deviceRef.get().await()
+            if (deviceSnap.getString("ownerUid") != uid) return
+
+            val commandRef = deviceRef.collection(SUBCOLLECTION_COMMANDS).document(COMMAND_LOCATION_ENABLE)
+            val cmdSnap = commandRef.get().await()
+            if (cmdSnap.exists() && cmdSnap.getString("status") == "PENDING") {
+                commandRef.update(
+                    mapOf(
+                        "status" to "ACKNOWLEDGED",
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+        }.onFailure {
+            Log.w(TAG, "Acknowledge location enable failed: ${it.message}")
+        }
+    }
+
+    override fun observeLocationEnableRequest(deviceId: String): Flow<Long?> = callbackFlow {
+        val cleanId = deviceId.trim().uppercase()
+        if (!DEVICE_ID_REGEX.matches(cleanId)) {
+            trySend(null)
+            close()
+            return@callbackFlow
+        }
+
+        if (ensureSignedInUid() == null) {
+            trySend(null)
+            close()
+            return@callbackFlow
+        }
+
+        val registration = firestore.collection(COLLECTION_DEVICES)
+            .document(cleanId)
+            .collection(SUBCOLLECTION_COMMANDS)
+            .document(COMMAND_LOCATION_ENABLE)
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    trySend(null)
+                    return@addSnapshotListener
+                }
+                if (snapshot != null && snapshot.exists() && snapshot.getString("status") == "PENDING") {
+                    val requestedAtMs = snapshot.getTimestamp("requestedAt")?.toDate()?.time
+                        ?: System.currentTimeMillis()
+                    trySend(requestedAtMs)
+                } else {
+                    trySend(null)
+                }
+            }
+
+        awaitClose { registration.remove() }
     }
 
     override suspend fun syncAllPending(): Int {
@@ -228,9 +374,11 @@ class FirestoreLocationRepository @Inject constructor(
                 val source = runCatching { LocationSource.valueOf(sourceStr) }
                     .getOrDefault(LocationSource.GPS)
                 val isGps = snapshot.getBoolean("isGpsEnabled") ?: false
+                val isOsLocationOn = snapshot.getBoolean("isOsLocationEnabled") ?: true
                 val isActive = snapshot.getBoolean("isTrackingActive") ?: false
                 val trackingState = when {
                     !isActive -> TrackingState.Idle
+                    !isOsLocationOn -> TrackingState.NetworkFallback("System Location Off on Child")
                     source == LocationSource.GPS -> TrackingState.GpsActive
                     else -> TrackingState.NetworkFallback(if (isGps) "Weak GPS lock" else "GPS disabled")
                 }
@@ -240,6 +388,7 @@ class FirestoreLocationRepository @Inject constructor(
                         deviceId = cleanId,
                         batteryLevel = (snapshot.getLong("batteryLevel") ?: 100L).toInt(),
                         isGpsEnabled = isGps,
+                        isOsLocationEnabled = isOsLocationOn,
                         isOnline = true,
                         isServiceRunning = isActive,
                         activeSource = source,
@@ -327,6 +476,8 @@ class FirestoreLocationRepository @Inject constructor(
         private const val TAG = "FirestoreLocationRepo"
         private const val COLLECTION_DEVICES = "devices"
         private const val SUBCOLLECTION_LOCATIONS = "locations"
+        private const val SUBCOLLECTION_COMMANDS = "commands"
+        private const val COMMAND_LOCATION_ENABLE = "location_enable"
         private val DEVICE_ID_REGEX = Regex("^SP-[A-Z0-9]{4}-[A-Z0-9]{4}$")
     }
 }

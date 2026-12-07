@@ -38,13 +38,13 @@ service cloud.firestore {
     function isValidDeviceProfile(data, pathDeviceId) {
       return data.keys().hasAll([
           'deviceId', 'ownerUid', 'latitude', 'longitude', 'accuracy',
-          'source', 'batteryLevel', 'isGpsEnabled', 'isTrackingActive',
-          'signalCount', 'createdAt', 'updatedAt'
+          'source', 'batteryLevel', 'isGpsEnabled', 'isOsLocationEnabled',
+          'isTrackingActive', 'signalCount', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
           'deviceId', 'ownerUid', 'latitude', 'longitude', 'accuracy',
-          'source', 'batteryLevel', 'isGpsEnabled', 'isTrackingActive',
-          'signalCount', 'createdAt', 'updatedAt'
+          'source', 'batteryLevel', 'isGpsEnabled', 'isOsLocationEnabled',
+          'isTrackingActive', 'signalCount', 'createdAt', 'updatedAt'
         ]) &&
         data.deviceId == pathDeviceId &&
         isValidDeviceId(data.deviceId) &&
@@ -55,6 +55,7 @@ service cloud.firestore {
         isValidSource(data.source) &&
         data.batteryLevel is number && data.batteryLevel >= 0 && data.batteryLevel <= 100 &&
         data.isGpsEnabled is bool &&
+        data.isOsLocationEnabled is bool &&
         data.isTrackingActive is bool &&
         data.signalCount is number && data.signalCount >= 0 && data.signalCount <= 50 &&
         data.createdAt is timestamp &&
@@ -84,6 +85,26 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidDeviceCommand(data, pathDeviceId, pathCommandId) {
+      return data.keys().hasAll([
+          'deviceId', 'commandId', 'action', 'status',
+          'requestedByUid', 'requestedAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'deviceId', 'commandId', 'action', 'status',
+          'requestedByUid', 'requestedAt', 'updatedAt'
+        ]) &&
+        data.deviceId == pathDeviceId &&
+        isValidDeviceId(data.deviceId) &&
+        data.commandId == pathCommandId &&
+        pathCommandId == 'location_enable' &&
+        data.action is string && data.action == 'ENABLE_LOCATION' &&
+        data.status is string && data.status in ['PENDING', 'ACKNOWLEDGED'] &&
+        data.requestedByUid is string && data.requestedByUid.size() > 0 && data.requestedByUid.size() <= 128 &&
+        data.requestedAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     match /devices/{deviceId} {
       // Exact device lookup by pairing code; global enumeration is strictly forbidden
       allow get: if isSignedIn() && isValidDeviceId(deviceId);
@@ -106,7 +127,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'latitude', 'longitude', 'accuracy', 'source', 'batteryLevel',
-          'isGpsEnabled', 'isTrackingActive', 'signalCount', 'updatedAt'
+          'isGpsEnabled', 'isOsLocationEnabled', 'isTrackingActive', 'signalCount', 'updatedAt'
         ]);
 
       allow delete: if false;
@@ -125,6 +146,54 @@ service cloud.firestore {
           get(/databases/$(database)/documents/devices/$(deviceId)).data.ownerUid == request.auth.uid;
 
         allow update, delete: if false;
+      }
+
+      match /commands/{commandId} {
+        allow get: if isSignedIn() &&
+          isValidDeviceId(deviceId) &&
+          isValidId(commandId) &&
+          commandId == 'location_enable' &&
+          exists(/databases/$(database)/documents/devices/$(deviceId));
+        allow list: if false;
+
+        allow create: if isSignedIn() &&
+          isValidDeviceId(deviceId) &&
+          isValidId(commandId) &&
+          isValidDeviceCommand(incoming(), deviceId, commandId) &&
+          incoming().requestedByUid == request.auth.uid &&
+          incoming().status == 'PENDING' &&
+          incoming().requestedAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/devices/$(deviceId));
+
+        allow update: if isSignedIn() &&
+          isValidDeviceId(deviceId) &&
+          isValidId(commandId) &&
+          isValidDeviceCommand(incoming(), deviceId, commandId) &&
+          incoming().deviceId == existing().deviceId &&
+          incoming().commandId == existing().commandId &&
+          incoming().action == existing().action &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/devices/$(deviceId)) && (
+            // Action: Paired parent requests child to turn on Location
+            (incoming().requestedByUid == request.auth.uid &&
+              incoming().status == 'PENDING' &&
+              incoming().requestedAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'requestedByUid', 'status', 'requestedAt', 'updatedAt'
+              ])) ||
+            // Action: Child device owner acknowledges request once Location is turned ON
+            (get(/databases/$(database)/documents/devices/$(deviceId)).data.ownerUid == request.auth.uid &&
+              existing().status == 'PENDING' &&
+              incoming().status == 'ACKNOWLEDGED' &&
+              incoming().requestedByUid == existing().requestedByUid &&
+              incoming().requestedAt == existing().requestedAt &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'updatedAt'
+              ]))
+          );
+
+        allow delete: if false;
       }
     }
   }

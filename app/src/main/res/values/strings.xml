@@ -4,6 +4,10 @@
     <string name="notification_channel_description">Low-priority persistent indicator while SafePath is active.</string>
     <string name="notification_active_title">SafePath Active</string>
     <string name="notification_active_body">Background safety net is running.</string>
+    <string name="notification_alert_channel_name">Safety Location Requests</string>
+    <string name="notification_alert_channel_description">Alerts when a parent requests device Location to be turned back on.</string>
+    <string name="notification_location_request_title">Location Requested by Parent</string>
+    <string name="notification_location_request_body">Device Location is turned off. Tap to turn on Location in one tap.</string>
     <string name="shortcut_dashboard_short">Dashboard</string>
     <string name="shortcut_dashboard_long">Open SafePath Parent Dashboard</string>
 </resources>

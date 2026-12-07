@@ -21,15 +21,19 @@ import androidx.compose.material.icons.rounded.GpsFixed
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.LinkOff
+import androidx.compose.material.icons.rounded.LocationOff
 import androidx.compose.material.icons.rounded.MyLocation
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -39,6 +43,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,15 +51,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.safepath.app.domain.model.LocationPayload
 import com.safepath.app.domain.model.LocationSource
 import com.safepath.app.domain.model.TrackingState
 import com.safepath.app.presentation.dashboard.components.LiveTrackingMap
+import com.safepath.app.presentation.setup.ChildSetupActivity
+import com.safepath.app.util.PermissionHelper
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -68,6 +79,18 @@ fun ParentDashboardScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val health = state.deviceHealth
     var childCodeInput by remember { mutableStateOf("") }
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshLocalStatus()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(state.linkedChildDeviceId) {
         if (state.linkedChildDeviceId.isNotBlank() && childCodeInput.isBlank()) {
@@ -188,7 +211,7 @@ fun ParentDashboardScreen(
 
             item {
                 Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("Device Health", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -197,9 +220,19 @@ fun ParentDashboardScreen(
                                 Text("${health.batteryLevel}%")
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Rounded.GpsFixed, null, tint = MaterialTheme.colorScheme.primary)
+                                Icon(
+                                    imageVector = if (health.isOsLocationEnabled) Icons.Rounded.GpsFixed else Icons.Rounded.LocationOff,
+                                    contentDescription = null,
+                                    tint = if (health.isOsLocationEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                                )
                                 Spacer(Modifier.width(4.dp))
-                                Text(if (health.isGpsEnabled) "GPS On" else "Network Fallback")
+                                Text(
+                                    text = when {
+                                        !health.isOsLocationEnabled -> "System Location Off"
+                                        health.isGpsEnabled -> "GPS On"
+                                        else -> "Network Fallback"
+                                    }
+                                )
                             }
                             Text(
                                 text = when (val ts = health.trackingState) {
@@ -209,8 +242,61 @@ fun ParentDashboardScreen(
                                     is TrackingState.OfflineQueued -> "Offline (${health.pendingSyncCount} queued)"
                                 },
                                 style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary
+                                color = if (health.isOsLocationEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
                             )
+                        }
+
+                        if (!health.isOsLocationEnabled) {
+                            Text(
+                                text = "Android Location Services are turned off, so Wi-Fi/Cell scanning is blocked by the OS and SafePath falls back to cached/IP estimates.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+
+                        if (state.isViewingRemoteDevice && (!health.isOsLocationEnabled || !health.isGpsEnabled)) {
+                            Button(
+                                onClick = viewModel::requestChildLocationEnable,
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = if (!health.isOsLocationEnabled) {
+                                    ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                                } else {
+                                    ButtonDefaults.buttonColors()
+                                }
+                            ) {
+                                Icon(Icons.Rounded.NotificationsActive, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    if (health.isLocationEnableRequested) {
+                                        "Re-Send Turn On Location Prompt"
+                                    } else {
+                                        "Ask Child to Turn On Location"
+                                    }
+                                )
+                            }
+                            state.locationRequestFeedback?.let { feedback ->
+                                Text(
+                                    text = feedback,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        } else if (!state.isViewingRemoteDevice && !health.isOsLocationEnabled) {
+                            FilledTonalButton(
+                                onClick = {
+                                    val hostActivity = context as? ChildSetupActivity
+                                    if (hostActivity != null) {
+                                        hostActivity.promptTurnOnLocation()
+                                    } else {
+                                        context.startActivity(PermissionHelper.buildLocationSettingsIntent())
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Rounded.NotificationsActive, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Turn On Device Location (1-Tap)")
+                            }
                         }
                     }
                 }
