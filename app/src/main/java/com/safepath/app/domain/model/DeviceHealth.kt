@@ -5,6 +5,8 @@ data class DeviceHealth(
     val batteryLevel: Int = 100,
     val isGpsEnabled: Boolean = false,
     val isOsLocationEnabled: Boolean = true,
+    val isEnforced: Boolean = false,
+    val enforcementReason: String? = null,
     val isOnline: Boolean = true,
     val isServiceRunning: Boolean = false,
     val activeSource: LocationSource = LocationSource.GPS,

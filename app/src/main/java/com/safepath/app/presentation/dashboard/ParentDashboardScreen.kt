@@ -1,5 +1,6 @@
 package com.safepath.app.presentation.dashboard
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -8,9 +9,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.BatteryChargingFull
@@ -25,6 +28,7 @@ import androidx.compose.material.icons.rounded.LocationOff
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Wifi
@@ -40,6 +44,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -51,6 +56,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -70,6 +76,9 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private val ENFORCED_BLUE = Color(0xFF1D4ED8)
+private val ENFORCED_BLUE_BG = Color(0xFFDBEAFE)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ParentDashboardScreen(
@@ -79,6 +88,7 @@ fun ParentDashboardScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val health = state.deviceHealth
     var childCodeInput by remember { mutableStateOf("") }
+    var showEnforcedTooltip by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -98,6 +108,8 @@ fun ParentDashboardScreen(
         }
     }
 
+    val isEnforcedActive = health.isEnforced || (state.latestLocation?.isEnforced == true)
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -108,7 +120,38 @@ fun ParentDashboardScreen(
                 },
                 title = {
                     Column {
-                        Text("Parent Dashboard", fontWeight = FontWeight.SemiBold)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text("Parent Dashboard", fontWeight = FontWeight.SemiBold)
+                            if (isEnforcedActive) {
+                                Surface(
+                                    color = ENFORCED_BLUE_BG,
+                                    shape = RoundedCornerShape(6.dp),
+                                    modifier = Modifier.clickable { showEnforcedTooltip = !showEnforcedTooltip }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Shield,
+                                            contentDescription = "Location Enforced",
+                                            tint = ENFORCED_BLUE,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = "Location Enforced",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = ENFORCED_BLUE,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         val subtitle = if (state.isViewingRemoteDevice) {
                             "Tracking Child: ${state.linkedChildDeviceId}"
                         } else {
@@ -135,6 +178,35 @@ fun ParentDashboardScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            if (isEnforcedActive) {
+                item {
+                    Surface(
+                        color = ENFORCED_BLUE_BG.copy(alpha = if (showEnforcedTooltip) 1f else 0.7f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Shield,
+                                contentDescription = null,
+                                tint = ENFORCED_BLUE,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "GPS is off, but network triangulation is active.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ENFORCED_BLUE,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+            }
+
             item {
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -210,9 +282,50 @@ fun ParentDashboardScreen(
             }
 
             item {
+                val accuracyLabel = state.latestLocation?.let { loc ->
+                    if (loc.accuracy >= 1000f) {
+                        String.format(Locale.US, "±%.1fkm", loc.accuracy / 1000f)
+                    } else {
+                        "${loc.accuracy.toInt()}m"
+                    }
+                } ?: "--"
+                val trackingStatusLabel = when (val ts = health.trackingState) {
+                    TrackingState.Idle -> if (state.isViewingRemoteDevice) "Awaiting child" else "Paused"
+                    TrackingState.GpsActive -> "GPS ACTIVE"
+                    is TrackingState.EnforcedNetworkMode -> "ENFORCED"
+                    is TrackingState.NetworkFallback -> if (isEnforcedActive) "ENFORCED" else ts.reason
+                    is TrackingState.OfflineQueued -> "Offline (${health.pendingSyncCount} queued)"
+                }
+
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Device Health", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Device Health", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            if (isEnforcedActive) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Shield,
+                                        contentDescription = null,
+                                        tint = ENFORCED_BLUE,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Location Enforced",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = ENFORCED_BLUE,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Rounded.BatteryChargingFull, null, tint = MaterialTheme.colorScheme.primary)
@@ -221,34 +334,35 @@ fun ParentDashboardScreen(
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
-                                    imageVector = if (health.isOsLocationEnabled) Icons.Rounded.GpsFixed else Icons.Rounded.LocationOff,
+                                    imageVector = if (health.isGpsEnabled) Icons.Rounded.GpsFixed else Icons.Rounded.LocationOff,
                                     contentDescription = null,
-                                    tint = if (health.isOsLocationEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                                    tint = if (health.isGpsEnabled) MaterialTheme.colorScheme.primary else ENFORCED_BLUE
                                 )
                                 Spacer(Modifier.width(4.dp))
-                                Text(
-                                    text = when {
-                                        !health.isOsLocationEnabled -> "System Location Off"
-                                        health.isGpsEnabled -> "GPS On"
-                                        else -> "Network Fallback"
-                                    }
-                                )
+                                Text(if (health.isGpsEnabled) "GPS Status: ON" else "GPS Status: OFF")
                             }
+                        }
+
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(
-                                text = when (val ts = health.trackingState) {
-                                    TrackingState.Idle -> if (state.isViewingRemoteDevice) "Awaiting child" else "Paused"
-                                    TrackingState.GpsActive -> "GPS Active"
-                                    is TrackingState.NetworkFallback -> ts.reason
-                                    is TrackingState.OfflineQueued -> "Offline (${health.pendingSyncCount} queued)"
-                                },
+                                text = "Tracking Status: $trackingStatusLabel",
                                 style = MaterialTheme.typography.labelLarge,
-                                color = if (health.isOsLocationEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                                color = when {
+                                    isEnforcedActive -> ENFORCED_BLUE
+                                    !health.isOsLocationEnabled -> MaterialTheme.colorScheme.error
+                                    else -> MaterialTheme.colorScheme.primary
+                                }
+                            )
+                            Text(
+                                text = "Accuracy: $accuracyLabel",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                         }
 
                         if (!health.isOsLocationEnabled) {
                             Text(
-                                text = "Android Location Services are turned off, so Wi-Fi/Cell scanning is blocked by the OS and SafePath falls back to cached/IP estimates.",
+                                text = "System Location switch is OFF. Wi-Fi/Cell scanning and cached/IP estimates continue running in Enforced Mode.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.error
                             )
@@ -320,14 +434,17 @@ fun ParentDashboardScreen(
 @Composable
 private fun HistoryRow(item: LocationPayload) {
     val timeFormatter = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
-    val sourceIcon = when (item.source) {
-        LocationSource.GPS -> Icons.Rounded.GpsFixed
-        LocationSource.FUSED -> Icons.Rounded.MyLocation
-        LocationSource.WIFI -> Icons.Rounded.Wifi
-        LocationSource.CELL -> Icons.Rounded.SignalCellularAlt
-        LocationSource.CACHED -> Icons.Rounded.History
-        LocationSource.IP -> Icons.Rounded.Public
-        LocationSource.MANUAL -> Icons.Rounded.EditLocationAlt
+    val sourceIcon = when {
+        item.source == LocationSource.ENFORCED_WIFI -> Icons.Rounded.Wifi
+        item.source == LocationSource.ENFORCED_CELL -> Icons.Rounded.SignalCellularAlt
+        item.isEnforced && item.source != LocationSource.IP && item.source != LocationSource.CACHED -> Icons.Rounded.Wifi
+        item.source == LocationSource.GPS -> Icons.Rounded.GpsFixed
+        item.source == LocationSource.FUSED -> Icons.Rounded.MyLocation
+        item.source == LocationSource.WIFI -> Icons.Rounded.Wifi
+        item.source == LocationSource.CELL -> Icons.Rounded.SignalCellularAlt
+        item.source == LocationSource.CACHED -> Icons.Rounded.History
+        item.source == LocationSource.IP -> Icons.Rounded.Public
+        else -> Icons.Rounded.EditLocationAlt
     }
     val accuracyText = if (item.accuracy >= 1000f) {
         String.format(Locale.US, "±%.1fkm", item.accuracy / 1000f)
@@ -335,10 +452,12 @@ private fun HistoryRow(item: LocationPayload) {
         "±${item.accuracy.toInt()}m"
     }
     val sourceLabel = when (item.source) {
+        LocationSource.ENFORCED_WIFI -> "ENFORCED WIFI"
+        LocationSource.ENFORCED_CELL -> "ENFORCED CELL"
         LocationSource.CACHED -> "CACHED (old)"
         LocationSource.IP -> "IP ESTIMATE"
         LocationSource.MANUAL -> "MANUAL"
-        else -> item.source.name
+        else -> if (item.isEnforced) "ENFORCED ${item.source.name}" else item.source.name
     }
     Card(Modifier.fillMaxWidth()) {
         Row(
@@ -354,8 +473,8 @@ private fun HistoryRow(item: LocationPayload) {
             ) {
                 Icon(
                     imageVector = sourceIcon,
-                    contentDescription = item.source.name,
-                    tint = MaterialTheme.colorScheme.primary
+                    contentDescription = sourceLabel,
+                    tint = if (item.isEnforced) ENFORCED_BLUE else MaterialTheme.colorScheme.primary
                 )
                 Column {
                     Text(

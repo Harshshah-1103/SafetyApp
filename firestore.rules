@@ -32,19 +32,23 @@ service cloud.firestore {
     }
 
     function isValidSource(source) {
-      return source is string && source in ['GPS', 'FUSED', 'WIFI', 'CELL', 'CACHED', 'IP', 'MANUAL'];
+      return source is string && source in [
+        'GPS', 'FUSED', 'WIFI', 'CELL', 'ENFORCED_WIFI', 'ENFORCED_CELL', 'CACHED', 'IP', 'MANUAL'
+      ];
     }
 
     function isValidDeviceProfile(data, pathDeviceId) {
       return data.keys().hasAll([
           'deviceId', 'ownerUid', 'latitude', 'longitude', 'accuracy',
           'source', 'batteryLevel', 'isGpsEnabled', 'isOsLocationEnabled',
-          'isTrackingActive', 'signalCount', 'createdAt', 'updatedAt'
+          'isEnforced', 'enforcementReason', 'isTrackingActive', 'signalCount',
+          'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
           'deviceId', 'ownerUid', 'latitude', 'longitude', 'accuracy',
           'source', 'batteryLevel', 'isGpsEnabled', 'isOsLocationEnabled',
-          'isTrackingActive', 'signalCount', 'createdAt', 'updatedAt'
+          'isEnforced', 'enforcementReason', 'isTrackingActive', 'signalCount',
+          'createdAt', 'updatedAt'
         ]) &&
         data.deviceId == pathDeviceId &&
         isValidDeviceId(data.deviceId) &&
@@ -56,6 +60,8 @@ service cloud.firestore {
         data.batteryLevel is number && data.batteryLevel >= 0 && data.batteryLevel <= 100 &&
         data.isGpsEnabled is bool &&
         data.isOsLocationEnabled is bool &&
+        data.isEnforced is bool &&
+        data.enforcementReason is string && data.enforcementReason.size() <= 64 &&
         data.isTrackingActive is bool &&
         data.signalCount is number && data.signalCount >= 0 && data.signalCount <= 50 &&
         data.createdAt is timestamp &&
@@ -65,11 +71,13 @@ service cloud.firestore {
     function isValidDeviceLocation(data, pathDeviceId) {
       return data.keys().hasAll([
           'deviceId', 'ownerUid', 'latitude', 'longitude', 'accuracy',
-          'timestamp', 'source', 'batteryLevel', 'rawNetworkData', 'createdAt'
+          'timestamp', 'source', 'batteryLevel', 'isEnforced', 'enforcementReason',
+          'rawNetworkData', 'createdAt'
         ]) &&
         data.keys().hasOnly([
           'deviceId', 'ownerUid', 'latitude', 'longitude', 'accuracy',
-          'timestamp', 'source', 'batteryLevel', 'rawNetworkData', 'createdAt'
+          'timestamp', 'source', 'batteryLevel', 'isEnforced', 'enforcementReason',
+          'rawNetworkData', 'createdAt'
         ]) &&
         data.deviceId == pathDeviceId &&
         isValidDeviceId(data.deviceId) &&
@@ -80,6 +88,8 @@ service cloud.firestore {
         data.timestamp is number && data.timestamp > 0 &&
         isValidSource(data.source) &&
         data.batteryLevel is number && data.batteryLevel >= 0 && data.batteryLevel <= 100 &&
+        data.isEnforced is bool &&
+        data.enforcementReason is string && data.enforcementReason.size() <= 64 &&
         data.rawNetworkData is list && data.rawNetworkData.size() <= 20 &&
         (data.rawNetworkData.size() == 0 || data.rawNetworkData[0] is map) &&
         data.createdAt is timestamp;
@@ -127,7 +137,8 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'latitude', 'longitude', 'accuracy', 'source', 'batteryLevel',
-          'isGpsEnabled', 'isOsLocationEnabled', 'isTrackingActive', 'signalCount', 'updatedAt'
+          'isGpsEnabled', 'isOsLocationEnabled', 'isEnforced', 'enforcementReason',
+          'isTrackingActive', 'signalCount', 'updatedAt'
         ]);
 
       allow delete: if false;

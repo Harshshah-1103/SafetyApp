@@ -9,7 +9,7 @@ import com.safepath.app.data.local.dao.LocationDao
 import com.safepath.app.data.local.entity.FingerprintEntity
 import com.safepath.app.data.local.entity.LocationEntity
 
-@Database(entities = [LocationEntity::class, FingerprintEntity::class], version = 3, exportSchema = false)
+@Database(entities = [LocationEntity::class, FingerprintEntity::class], version = 4, exportSchema = false)
 @TypeConverters(LocationConverters::class)
 abstract class SafePathDatabase : RoomDatabase() {
     abstract fun locationDao(): LocationDao

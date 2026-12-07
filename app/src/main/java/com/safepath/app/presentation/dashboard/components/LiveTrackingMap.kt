@@ -346,6 +346,8 @@ private fun formatSourceSubtitle(location: LocationPayload): String {
         LocationSource.FUSED -> "FUSED NETWORK • $ageLabel • Signals: ${location.rawNetworkData.size}"
         LocationSource.WIFI -> "WIFI POSITION • $ageLabel • APs: ${location.rawNetworkData.size}"
         LocationSource.CELL -> "CELL TOWER • $ageLabel • Towers: ${location.rawNetworkData.size}"
+        LocationSource.ENFORCED_WIFI -> "ENFORCED WIFI • $ageLabel • APs: ${location.rawNetworkData.size}"
+        LocationSource.ENFORCED_CELL -> "ENFORCED CELL • $ageLabel • Towers: ${location.rawNetworkData.size}"
         LocationSource.GPS -> "GPS • $ageLabel"
     }
 }

@@ -10,7 +10,7 @@ import {
   serverTimestamp,
   setDoc,
 } from 'firebase/firestore';
-import { BellRing, Link2, LogIn, LogOut, MapPin, ShieldCheck } from 'lucide-react';
+import { BellRing, Link2, LogIn, LogOut, MapPin, Radio, Shield, ShieldCheck, Wifi } from 'lucide-react';
 import {
   auth,
   db,
@@ -29,6 +29,8 @@ interface RemoteProfile {
   batteryLevel: number;
   isGpsEnabled: boolean;
   isOsLocationEnabled?: boolean;
+  isEnforced?: boolean;
+  enforcementReason?: string;
   isTrackingActive: boolean;
   signalCount: number;
 }
@@ -41,6 +43,8 @@ interface RemoteFix {
   timestamp: number;
   source: string;
   batteryLevel: number;
+  isEnforced?: boolean;
+  enforcementReason?: string;
 }
 
 const DEVICE_ID_REGEX = /^SP-[A-Z0-9]{4}-[A-Z0-9]{4}$/;
@@ -285,14 +289,41 @@ export function LiveParentView() {
         const displayLng = fallbackFix ? fallbackFix.longitude : profile.longitude;
         const displayAccuracy = fallbackFix ? fallbackFix.accuracy : profile.accuracy;
         const isOsLocationOn = profile.isOsLocationEnabled ?? true;
+        const isEnforced =
+          profile.isEnforced ??
+          (profile.source === 'ENFORCED_WIFI' ||
+            profile.source === 'ENFORCED_CELL' ||
+            !profile.isGpsEnabled ||
+            !isOsLocationOn);
+        const trackingLabel = !profile.isTrackingActive
+          ? 'PAUSED'
+          : isEnforced
+            ? 'ENFORCED'
+            : 'GPS ACTIVE';
 
         return (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-slate-900">Device Health</h2>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm font-semibold text-slate-900">Device Health</h2>
+                {isEnforced && (
+                  <span
+                    title="GPS is off, but network triangulation is active."
+                    className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-blue-700 bg-blue-100 rounded-md"
+                  >
+                    <Shield className="w-3 h-3" />
+                    <span>Location Enforced</span>
+                  </span>
+                )}
+              </div>
               <ShieldCheck className="w-4 h-4 text-teal-700" />
             </div>
+            {isEnforced && (
+              <p className="text-[11px] text-blue-700 bg-blue-50 border border-blue-100 rounded-lg px-2.5 py-1.5">
+                GPS is off, but network triangulation is active.
+              </p>
+            )}
             <dl className="divide-y divide-slate-100 text-xs">
               <div className="py-2.5 flex justify-between">
                 <dt className="text-slate-500">Device ID</dt>
@@ -315,6 +346,12 @@ export function LiveParentView() {
                 </dd>
               </div>
               <div className="py-2.5 flex justify-between">
+                <dt className="text-slate-500">Tracking Status</dt>
+                <dd className={isEnforced ? 'font-semibold text-blue-700' : 'font-medium text-teal-800'}>
+                  {trackingLabel}
+                </dd>
+              </div>
+              <div className="py-2.5 flex justify-between">
                 <dt className="text-slate-500">Active Source</dt>
                 <dd className="font-medium text-teal-800">{profile.source}</dd>
               </div>
@@ -329,8 +366,8 @@ export function LiveParentView() {
                 </dd>
               </div>
               <div className="py-2.5 flex justify-between">
-                <dt className="text-slate-500">GPS Hardware</dt>
-                <dd className="text-slate-900">{profile.isGpsEnabled ? 'Enabled' : 'Network Fallback'}</dd>
+                <dt className="text-slate-500">GPS Status</dt>
+                <dd className="text-slate-900">{profile.isGpsEnabled ? 'ON' : 'OFF (Enforced Mode)'}</dd>
               </div>
             </dl>
 
@@ -401,7 +438,12 @@ export function LiveParentView() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 tabular-nums">
-                    {history.map((item) => (
+                    {history.map((item) => {
+                      const rowEnforced =
+                        item.isEnforced ||
+                        item.source === 'ENFORCED_WIFI' ||
+                        item.source === 'ENFORCED_CELL';
+                      return (
                       <tr key={item.id} className="hover:bg-slate-50/70">
                         <td className="py-2.5 px-4 text-slate-600 whitespace-nowrap">
                           {new Date(item.timestamp).toLocaleTimeString()}
@@ -409,7 +451,16 @@ export function LiveParentView() {
                         <td className="py-2.5 px-4 font-mono text-slate-900 whitespace-nowrap">
                           {item.latitude.toFixed(5)}, {item.longitude.toFixed(5)}
                         </td>
-                        <td className="py-2.5 px-4 font-medium text-teal-800">{item.source}</td>
+                        <td className={`py-2.5 px-4 font-medium ${rowEnforced ? 'text-blue-700' : 'text-teal-800'}`}>
+                          <span className="inline-flex items-center gap-1.5">
+                            {rowEnforced && (
+                              item.source === 'ENFORCED_CELL'
+                                ? <Radio className="w-3.5 h-3.5 text-blue-700" />
+                                : <Wifi className="w-3.5 h-3.5 text-blue-700" />
+                            )}
+                            <span>{item.source}</span>
+                          </span>
+                        </td>
                         <td className="py-2.5 px-4 text-right text-slate-600">
                           ±{Math.round(item.accuracy)}m
                         </td>
@@ -417,7 +468,8 @@ export function LiveParentView() {
                           {item.batteryLevel}%
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

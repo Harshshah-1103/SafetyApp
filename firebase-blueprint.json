@@ -31,7 +31,7 @@
         },
         "source": {
           "type": "string",
-          "enum": ["GPS", "FUSED", "WIFI", "CELL", "CACHED", "IP", "MANUAL"],
+          "enum": ["GPS", "FUSED", "WIFI", "CELL", "ENFORCED_WIFI", "ENFORCED_CELL", "CACHED", "IP", "MANUAL"],
           "description": "Active Geo-Fallback source strategy."
         },
         "batteryLevel": {
@@ -45,6 +45,15 @@
         "isOsLocationEnabled": {
           "type": "boolean",
           "description": "Whether Android system-wide Location Services toggle is enabled."
+        },
+        "isEnforced": {
+          "type": "boolean",
+          "description": "Whether High-Resilience Network Enforcement Mode is active due to disabled/unavailable GPS."
+        },
+        "enforcementReason": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Reason code for Location Enforcement Mode (e.g., GPS_DISABLED_OVERRIDE)."
         },
         "isTrackingActive": {
           "type": "boolean",
@@ -75,6 +84,8 @@
         "batteryLevel",
         "isGpsEnabled",
         "isOsLocationEnabled",
+        "isEnforced",
+        "enforcementReason",
         "isTrackingActive",
         "signalCount",
         "createdAt",
@@ -116,12 +127,21 @@
         },
         "source": {
           "type": "string",
-          "enum": ["GPS", "FUSED", "WIFI", "CELL", "CACHED", "IP", "MANUAL"],
+          "enum": ["GPS", "FUSED", "WIFI", "CELL", "ENFORCED_WIFI", "ENFORCED_CELL", "CACHED", "IP", "MANUAL"],
           "description": "Geo-Fallback provider source."
         },
         "batteryLevel": {
           "type": "number",
           "description": "Battery percentage at fix time."
+        },
+        "isEnforced": {
+          "type": "boolean",
+          "description": "Whether this fix was generated under Location Enforcement Mode."
+        },
+        "enforcementReason": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Enforcement trigger code when isEnforced is true."
         },
         "rawNetworkData": {
           "type": "array",
@@ -142,6 +162,8 @@
         "timestamp",
         "source",
         "batteryLevel",
+        "isEnforced",
+        "enforcementReason",
         "rawNetworkData",
         "createdAt"
       ]

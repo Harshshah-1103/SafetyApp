@@ -119,15 +119,24 @@ class ParentDashboardViewModel @Inject constructor(
         } ?: history.firstOrNull()
 
         val health = if (isRemote) {
+            val inferredEnforced = latest?.isEnforced == true ||
+                latest?.source == LocationSource.ENFORCED_WIFI ||
+                latest?.source == LocationSource.ENFORCED_CELL
             val baseHealth = remoteBundle.remoteHealth ?: DeviceHealth(
                 deviceId = targetId,
                 batteryLevel = latest?.batteryLevel ?: 0,
                 isGpsEnabled = false,
                 isOsLocationEnabled = true,
+                isEnforced = inferredEnforced,
+                enforcementReason = latest?.enforcementReason,
                 isOnline = local.online,
                 isServiceRunning = false,
                 activeSource = latest?.source ?: LocationSource.GPS,
-                trackingState = TrackingState.Idle,
+                trackingState = if (inferredEnforced) {
+                    TrackingState.EnforcedNetworkMode(latest?.enforcementReason ?: "GPS_DISABLED_OVERRIDE")
+                } else {
+                    TrackingState.Idle
+                },
                 pendingSyncCount = 0
             )
             baseHealth.copy(isLocationEnableRequested = remoteBundle.isRequestPending)
@@ -135,11 +144,23 @@ class ParentDashboardViewModel @Inject constructor(
             val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
             val gpsOn = lm?.isProviderEnabled(LocationManager.GPS_PROVIDER) == true
             val osLocationOn = PermissionHelper.isOsLocationEnabled(context)
+            val enforced = (local.state is TrackingState.EnforcedNetworkMode) ||
+                geoFallbackEngine.isEnforcementMode.value ||
+                (local.running && (!gpsOn || !osLocationOn))
+            val reason = (local.state as? TrackingState.EnforcedNetworkMode)?.reason
+                ?: latest?.enforcementReason
+                ?: when {
+                    !osLocationOn -> "LOCATION_DISABLED_OVERRIDE"
+                    !gpsOn -> "GPS_DISABLED_OVERRIDE"
+                    else -> null
+                }
             DeviceHealth(
                 deviceId = ownId,
                 batteryLevel = latest?.batteryLevel ?: batteryStatusProvider.getBatteryPercentage(),
                 isGpsEnabled = gpsOn,
                 isOsLocationEnabled = osLocationOn,
+                isEnforced = enforced,
+                enforcementReason = reason,
                 isOnline = local.online,
                 isServiceRunning = local.running,
                 activeSource = latest?.source ?: LocationSource.GPS,

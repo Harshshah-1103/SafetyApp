@@ -66,7 +66,7 @@ class LocationTrackerService : Service() {
         val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
         } else 0
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), fgsType)
+        ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(enforced = false), fgsType)
         _isRunning.value = true
 
         serviceScope.launch {
@@ -75,6 +75,14 @@ class LocationTrackerService : Service() {
             watchdogScheduler.scheduleWatchdog()
             locationRepository.syncDeviceStatus(deviceId)
             geoFallbackEngine.start(serviceScope, deviceId)
+
+            launch {
+                geoFallbackEngine.isEnforcementMode.collect { enforced ->
+                    _isEnforcementMode.value = enforced
+                    getSystemService(NotificationManager::class.java)
+                        ?.notify(NOTIFICATION_ID, buildNotification(enforced))
+                }
+            }
 
             combine(
                 locationRepository.observeLocationEnableRequest(deviceId),
@@ -106,6 +114,7 @@ class LocationTrackerService : Service() {
 
     override fun onDestroy() {
         _isRunning.value = false
+        _isEnforcementMode.value = false
         _pendingLocationEnablePrompt.value = null
         geoFallbackEngine.stop()
         serviceScope.cancel()
@@ -119,6 +128,7 @@ class LocationTrackerService : Service() {
         }
         geoFallbackEngine.stop()
         _isRunning.value = false
+        _isEnforcementMode.value = false
         _pendingLocationEnablePrompt.value = null
         cancelLocationRequestNotification()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -174,7 +184,7 @@ class LocationTrackerService : Service() {
         getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ALERT_ID)
     }
 
-    private fun buildNotification(): Notification {
+    private fun buildNotification(enforced: Boolean): Notification {
         val pendingIntent = PendingIntent.getActivity(
             this,
             0,
@@ -183,10 +193,15 @@ class LocationTrackerService : Service() {
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val body = if (enforced) {
+            "GPS off — Enforced Wi-Fi & Cell triangulation active."
+        } else {
+            getString(R.string.notification_active_body)
+        }
         return NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_safepath_status)
             .setContentTitle(getString(R.string.notification_active_title))
-            .setContentText(getString(R.string.notification_active_body))
+            .setContentText(body)
             .setOngoing(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -205,6 +220,9 @@ class LocationTrackerService : Service() {
 
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
+
+        private val _isEnforcementMode = MutableStateFlow(false)
+        val isEnforcementMode: StateFlow<Boolean> = _isEnforcementMode.asStateFlow()
 
         private val _pendingLocationEnablePrompt = MutableStateFlow<Long?>(null)
         val pendingLocationEnablePrompt: StateFlow<Long?> = _pendingLocationEnablePrompt.asStateFlow()

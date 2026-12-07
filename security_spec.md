@@ -15,7 +15,7 @@
 4. Updating `/devices/{deviceId}` from a non-owner account (`PERMISSION_DENIED`).
 5. Injecting shadow field `isAdmin: true` on create/update (`PERMISSION_DENIED`).
 6. Mutating `createdAt` or `ownerUid` during update (`PERMISSION_DENIED`).
-7. Writing `source: "SPOOFED"` outside `['GPS', 'FUSED', 'WIFI', 'CELL', 'CACHED', 'IP', 'MANUAL']` (`PERMISSION_DENIED`).
+7. Writing `source: "SPOOFED"` outside `['GPS', 'FUSED', 'WIFI', 'CELL', 'ENFORCED_WIFI', 'ENFORCED_CELL', 'CACHED', 'IP', 'MANUAL']` (`PERMISSION_DENIED`).
 8. Writing `latitude: 999` or `batteryLevel: 500` (`PERMISSION_DENIED`).
 9. Injecting `rawNetworkData` with >20 entries (`PERMISSION_DENIED`).
 10. Spoofing `createdAt` or `requestedAt` with a past client timestamp (`PERMISSION_DENIED`).

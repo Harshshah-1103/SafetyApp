@@ -105,6 +105,8 @@ class FirestoreLocationRepository @Inject constructor(
                     "batteryLevel" to payload.batteryLevel,
                     "isGpsEnabled" to gpsEnabled,
                     "isOsLocationEnabled" to osLocationEnabled,
+                    "isEnforced" to payload.isEnforced,
+                    "enforcementReason" to (payload.enforcementReason ?: ""),
                     "isTrackingActive" to true,
                     "signalCount" to payload.rawNetworkData.size.coerceAtMost(50),
                     "createdAt" to FieldValue.serverTimestamp(),
@@ -127,6 +129,8 @@ class FirestoreLocationRepository @Inject constructor(
                     "batteryLevel" to payload.batteryLevel,
                     "isGpsEnabled" to gpsEnabled,
                     "isOsLocationEnabled" to osLocationEnabled,
+                    "isEnforced" to payload.isEnforced,
+                    "enforcementReason" to (payload.enforcementReason ?: ""),
                     "isTrackingActive" to true,
                     "signalCount" to payload.rawNetworkData.size.coerceAtMost(50),
                     "updatedAt" to FieldValue.serverTimestamp()
@@ -158,6 +162,8 @@ class FirestoreLocationRepository @Inject constructor(
                     "timestamp" to payload.timestamp,
                     "source" to payload.source.name,
                     "batteryLevel" to payload.batteryLevel,
+                    "isEnforced" to payload.isEnforced,
+                    "enforcementReason" to (payload.enforcementReason ?: ""),
                     "rawNetworkData" to signals,
                     "createdAt" to FieldValue.serverTimestamp()
                 )
@@ -188,6 +194,12 @@ class FirestoreLocationRepository @Inject constructor(
             val gpsEnabled = lm?.isProviderEnabled(LocationManager.GPS_PROVIDER) == true
             val osLocationEnabled = lm != null &&
                 runCatching { LocationManagerCompat.isLocationEnabled(lm) }.getOrDefault(false)
+            val enforced = !gpsEnabled || !osLocationEnabled
+            val enforcementReason = when {
+                !osLocationEnabled -> "LOCATION_DISABLED_OVERRIDE"
+                !gpsEnabled -> "GPS_DISABLED_OVERRIDE"
+                else -> ""
+            }
             val battery = batteryStatusProvider.getBatteryPercentage()
 
             if (!existing.exists()) {
@@ -202,6 +214,8 @@ class FirestoreLocationRepository @Inject constructor(
                     "batteryLevel" to battery,
                     "isGpsEnabled" to gpsEnabled,
                     "isOsLocationEnabled" to osLocationEnabled,
+                    "isEnforced" to enforced,
+                    "enforcementReason" to enforcementReason,
                     "isTrackingActive" to true,
                     "signalCount" to 0,
                     "createdAt" to FieldValue.serverTimestamp(),
@@ -213,6 +227,8 @@ class FirestoreLocationRepository @Inject constructor(
                     "batteryLevel" to battery,
                     "isGpsEnabled" to gpsEnabled,
                     "isOsLocationEnabled" to osLocationEnabled,
+                    "isEnforced" to enforced,
+                    "enforcementReason" to enforcementReason,
                     "isTrackingActive" to true,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -376,9 +392,12 @@ class FirestoreLocationRepository @Inject constructor(
                 val isGps = snapshot.getBoolean("isGpsEnabled") ?: false
                 val isOsLocationOn = snapshot.getBoolean("isOsLocationEnabled") ?: true
                 val isActive = snapshot.getBoolean("isTrackingActive") ?: false
+                val isEnforced = snapshot.getBoolean("isEnforced")
+                    ?: (source == LocationSource.ENFORCED_WIFI || source == LocationSource.ENFORCED_CELL || !isGps || !isOsLocationOn)
+                val reason = snapshot.getString("enforcementReason")?.takeIf { it.isNotBlank() }
                 val trackingState = when {
                     !isActive -> TrackingState.Idle
-                    !isOsLocationOn -> TrackingState.NetworkFallback("System Location Off on Child")
+                    isEnforced -> TrackingState.EnforcedNetworkMode(reason ?: "GPS_DISABLED_OVERRIDE")
                     source == LocationSource.GPS -> TrackingState.GpsActive
                     else -> TrackingState.NetworkFallback(if (isGps) "Weak GPS lock" else "GPS disabled")
                 }
@@ -389,6 +408,8 @@ class FirestoreLocationRepository @Inject constructor(
                         batteryLevel = (snapshot.getLong("batteryLevel") ?: 100L).toInt(),
                         isGpsEnabled = isGps,
                         isOsLocationEnabled = isOsLocationOn,
+                        isEnforced = isEnforced,
+                        enforcementReason = reason,
                         isOnline = true,
                         isServiceRunning = isActive,
                         activeSource = source,
@@ -439,6 +460,9 @@ class FirestoreLocationRepository @Inject constructor(
                     val source = runCatching { LocationSource.valueOf(sourceStr) }
                         .getOrDefault(LocationSource.GPS)
                     val battery = (doc.getLong("batteryLevel") ?: 100L).toInt()
+                    val enforced = doc.getBoolean("isEnforced")
+                        ?: (source == LocationSource.ENFORCED_WIFI || source == LocationSource.ENFORCED_CELL)
+                    val reason = doc.getString("enforcementReason")?.takeIf { it.isNotBlank() }
                     @Suppress("UNCHECKED_CAST")
                     val rawMaps = doc.get("rawNetworkData") as? List<Map<String, Any>> ?: emptyList()
                     val signals = rawMaps.mapNotNull { m ->
@@ -462,6 +486,8 @@ class FirestoreLocationRepository @Inject constructor(
                         timestamp = ts,
                         source = source,
                         batteryLevel = battery,
+                        isEnforced = enforced,
+                        enforcementReason = reason,
                         rawNetworkData = signals,
                         isSynced = true
                     )

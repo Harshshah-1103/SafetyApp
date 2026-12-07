@@ -18,6 +18,8 @@ data class LocationEntity(
     @ColumnInfo(name = "source") val source: LocationSource,
     @ColumnInfo(name = "battery_level") val batteryLevel: Int,
     @ColumnInfo(name = "gps_enabled") val gpsEnabled: Boolean = true,
+    @ColumnInfo(name = "is_enforced") val isEnforced: Boolean = false,
+    @ColumnInfo(name = "enforcement_reason") val enforcementReason: String? = null,
     @ColumnInfo(name = "raw_network_data") val rawNetworkData: List<RawNetworkSignal>,
     @ColumnInfo(name = "is_synced") val isSynced: Boolean = false
 )
@@ -32,6 +34,8 @@ fun LocationEntity.toDomain() = LocationPayload(
     source = source,
     batteryLevel = batteryLevel,
     gpsEnabled = gpsEnabled,
+    isEnforced = isEnforced,
+    enforcementReason = enforcementReason,
     rawNetworkData = rawNetworkData,
     isSynced = isSynced
 )
@@ -46,6 +50,8 @@ fun LocationPayload.toEntity() = LocationEntity(
     source = source,
     batteryLevel = batteryLevel,
     gpsEnabled = gpsEnabled,
+    isEnforced = isEnforced,
+    enforcementReason = enforcementReason,
     rawNetworkData = rawNetworkData,
     isSynced = isSynced
 )

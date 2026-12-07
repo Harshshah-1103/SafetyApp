@@ -143,18 +143,23 @@ class NetworkLocationProvider @Inject constructor(
     private suspend fun resolveNextFallbackFix(deviceId: String): LocationPayload? {
         val gpsOn = isGpsHardwareEnabled()
         val osLocationOn = isOsLocationEnabled()
+        val enforced = !gpsOn || !osLocationOn
+        val enforcementReason = when {
+            !osLocationOn -> REASON_LOCATION_DISABLED_OVERRIDE
+            !gpsOn -> REASON_GPS_DISABLED_OVERRIDE
+            else -> null
+        }
         val battery = batteryStatusProvider.getBatteryPercentage()
         val now = System.currentTimeMillis()
 
-        if (osLocationOn) {
-            triggerRateLimitedWifiScan(now)
-            refreshCellInfoIfNeeded()
-        }
+        // Always attempt aggressive rate-limited Wi-Fi & Cell scans with ACCESS_FINE_LOCATION
+        triggerRateLimitedWifiScan(now)
+        refreshCellInfoIfNeeded()
 
         val wifiSignals = collectTopWifiSignals()
         val cellSignals = collectCellTowerSignals()
 
-        // Priority 2: Google Fused Network (Balanced + Aggressive Wi-Fi/RTT) + OS Network Provider + recent OS cache (concurrent)
+        // Priority 2: Google Fused Network (Balanced + Aggressive Wi-Fi/RTT) + OS Network Provider (when OS Location is ON)
         var bestFusedCandidate: ResolvedCoord? = null
         if (osLocationOn) {
             bestFusedCandidate = coroutineScope {
@@ -190,15 +195,17 @@ class NetworkLocationProvider @Inject constructor(
                     longitude = bestFusedCandidate.lng,
                     accuracy = bestFusedCandidate.accuracy,
                     timestamp = bestFusedCandidate.timestamp,
-                    source = LocationSource.FUSED,
+                    source = if (enforced) LocationSource.ENFORCED_WIFI else LocationSource.FUSED,
                     batteryLevel = battery,
                     gpsEnabled = gpsOn,
+                    isEnforced = enforced,
+                    enforcementReason = enforcementReason,
                     rawNetworkData = wifiSignals
                 )
             }
         }
 
-        // Priority 3: Wi-Fi Positioning (Google/BeaconDB considerIp=false + RSSI-weighted local fingerprints)
+        // Priority 3: Enforced Wi-Fi + Cell combined Geolocation API / BeaconDB / Local Fingerprints
         val wifiCandidate = resolveBestWifiPosition(wifiSignals, now)
         if (wifiCandidate != null && wifiCandidate.accuracy <= MAX_WIFI_ACCURACY_METERS) {
             if (bestFusedCandidate == null || wifiCandidate.accuracy <= bestFusedCandidate.accuracy) {
@@ -209,30 +216,39 @@ class NetworkLocationProvider @Inject constructor(
                     longitude = wifiCandidate.lng,
                     accuracy = wifiCandidate.accuracy,
                     timestamp = wifiCandidate.timestamp,
-                    source = LocationSource.WIFI,
+                    source = if (enforced) LocationSource.ENFORCED_WIFI else LocationSource.WIFI,
                     batteryLevel = battery,
                     gpsEnabled = gpsOn,
-                    rawNetworkData = wifiSignals
+                    isEnforced = enforced,
+                    enforcementReason = enforcementReason,
+                    rawNetworkData = wifiSignals + cellSignals
                 )
             }
         }
 
         // Return Fused candidate (<=500m) if Wi-Fi did not beat it
         if (bestFusedCandidate != null && bestFusedCandidate.accuracy <= MAX_FUSED_FALLBACK_METERS) {
+            val resolvedSource = when {
+                !enforced -> LocationSource.FUSED
+                wifiSignals.isNotEmpty() -> LocationSource.ENFORCED_WIFI
+                else -> LocationSource.ENFORCED_CELL
+            }
             return LocationPayload(
                 deviceId = deviceId,
                 latitude = bestFusedCandidate.lat,
                 longitude = bestFusedCandidate.lng,
                 accuracy = bestFusedCandidate.accuracy,
                 timestamp = bestFusedCandidate.timestamp,
-                source = LocationSource.FUSED,
+                source = resolvedSource,
                 batteryLevel = battery,
                 gpsEnabled = gpsOn,
+                isEnforced = enforced,
+                enforcementReason = enforcementReason,
                 rawNetworkData = wifiSignals + cellSignals
             )
         }
 
-        // Priority 4: Cellular Positioning (Low-Power Fused / BeaconDB Cell / Cell Fingerprints)
+        // Priority 4: Cellular Positioning (Low-Power Fused / Geolocation API Cell / BeaconDB Cell / Cell Fingerprints)
         val lowPowerCell = if (osLocationOn) {
             fetchFusedWithPriority(Priority.PRIORITY_LOW_POWER, 3_500L)
                 ?.takeIf { it.accuracy <= MAX_CELL_ACCURACY_METERS }
@@ -249,9 +265,11 @@ class NetworkLocationProvider @Inject constructor(
                 longitude = bestCell.lng,
                 accuracy = bestCell.accuracy,
                 timestamp = bestCell.timestamp,
-                source = LocationSource.CELL,
+                source = if (enforced) LocationSource.ENFORCED_CELL else LocationSource.CELL,
                 batteryLevel = battery,
                 gpsEnabled = gpsOn,
+                isEnforced = enforced,
+                enforcementReason = enforcementReason,
                 rawNetworkData = wifiSignals + cellSignals
             )
         }
@@ -268,6 +286,8 @@ class NetworkLocationProvider @Inject constructor(
                 source = LocationSource.CACHED,
                 batteryLevel = battery,
                 gpsEnabled = gpsOn,
+                isEnforced = enforced,
+                enforcementReason = enforcementReason,
                 rawNetworkData = wifiSignals + cellSignals
             )
         }
@@ -284,6 +304,8 @@ class NetworkLocationProvider @Inject constructor(
                 source = LocationSource.IP,
                 batteryLevel = battery,
                 gpsEnabled = gpsOn,
+                isEnforced = enforced,
+                enforcementReason = enforcementReason,
                 rawNetworkData = emptyList()
             )
         }
@@ -296,15 +318,30 @@ class NetworkLocationProvider @Inject constructor(
         now: Long
     ): ResolvedCoord? {
         val wifiAps = collectBeaconDbWifiAps()
-        val googleFix = if (BuildConfig.GEOLOCATION_API_KEY.isNotBlank() && wifiAps.isNotEmpty()) {
+        val cellTowers = collectBeaconDbCellTowers()
+
+        val googleFix = if (BuildConfig.GEOLOCATION_API_KEY.isNotBlank() &&
+            (wifiAps.isNotEmpty() || cellTowers.isNotEmpty())
+        ) {
             val googleReq = GoogleGeolocationRequest(
+                radioType = cellTowers.firstOrNull()?.radioType,
                 considerIp = false,
-                wifiAccessPoints = wifiAps.map { ap ->
+                wifiAccessPoints = wifiAps.takeIf { it.isNotEmpty() }?.map { ap ->
                     GoogleWifiAccessPoint(
                         macAddress = ap.macAddress,
                         signalStrength = ap.signalStrength,
                         age = ap.age,
                         channel = ap.channel
+                    )
+                },
+                cellTowers = cellTowers.takeIf { it.isNotEmpty() }?.map { tower ->
+                    GoogleCellTower(
+                        cellId = tower.cellId,
+                        locationAreaCode = tower.locationAreaCode,
+                        mobileCountryCode = tower.mobileCountryCode,
+                        mobileNetworkCode = tower.mobileNetworkCode,
+                        age = tower.age,
+                        signalStrength = tower.signalStrength
                     )
                 }
             )
@@ -312,13 +349,14 @@ class NetworkLocationProvider @Inject constructor(
                 ?.takeIf { it.accuracy <= MAX_WIFI_ACCURACY_METERS }
         } else null
 
-        val beaconFix = if (googleFix == null && (wifiAps.size >= 2 || (wifiAps.size == 1 && collectBeaconDbCellTowers().isNotEmpty()))) {
-            val pairedTowers = if (wifiAps.size == 1) collectBeaconDbCellTowers() else null
+        val beaconFix = if (googleFix == null &&
+            (wifiAps.size >= 2 || (wifiAps.size == 1 && cellTowers.isNotEmpty()))
+        ) {
             queryBeaconDb(
                 BeaconDbRequest(
                     considerIp = false,
                     wifiAccessPoints = wifiAps,
-                    cellTowers = pairedTowers
+                    cellTowers = cellTowers.takeIf { it.isNotEmpty() }
                 ),
                 now
             )?.takeIf { it.accuracy <= MAX_WIFI_ACCURACY_METERS }
@@ -912,7 +950,7 @@ class NetworkLocationProvider @Inject constructor(
 
     companion object {
         private const val REDACTED_MAC = "02:00:00:00:00:00"
-        private const val WIFI_SCAN_THROTTLE_MS = 30_000L
+        private const val WIFI_SCAN_THROTTLE_MS = 10_000L
         private const val MAX_FRESH_OS_NETWORK_AGE_MS = 120_000L
         private const val TARGET_HIGH_ACCURACY_METERS = 100f
         private const val MAX_FINGERPRINT_LEARN_ACCURACY = 250f
@@ -921,5 +959,7 @@ class NetworkLocationProvider @Inject constructor(
         private const val MAX_CELL_ACCURACY_METERS = 2000f
         private const val MAX_RECENT_CACHE_AGE_MS = 24 * 60 * 60 * 1000L
         private const val DEFAULT_IP_ACCURACY_METERS = 15_000f
+        const val REASON_GPS_DISABLED_OVERRIDE = "GPS_DISABLED_OVERRIDE"
+        const val REASON_LOCATION_DISABLED_OVERRIDE = "LOCATION_DISABLED_OVERRIDE"
     }
 }

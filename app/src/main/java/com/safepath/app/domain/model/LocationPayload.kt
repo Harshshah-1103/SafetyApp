@@ -10,6 +10,8 @@ data class LocationPayload(
     val source: LocationSource,
     val batteryLevel: Int,
     val gpsEnabled: Boolean = true,
+    val isEnforced: Boolean = false,
+    val enforcementReason: String? = null,
     val rawNetworkData: List<RawNetworkSignal>,
     val isSynced: Boolean = false
 )

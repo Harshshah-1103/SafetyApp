@@ -5,6 +5,8 @@ enum class LocationSource {
     FUSED,
     WIFI,
     CELL,
+    ENFORCED_WIFI,
+    ENFORCED_CELL,
     CACHED,
     IP,
     MANUAL

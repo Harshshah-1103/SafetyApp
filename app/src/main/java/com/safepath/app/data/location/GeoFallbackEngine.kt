@@ -67,6 +67,9 @@ class GeoFallbackEngine @Inject constructor(
     private val _trackingState = MutableStateFlow<TrackingState>(TrackingState.Idle)
     val trackingState: StateFlow<TrackingState> = _trackingState.asStateFlow()
 
+    private val _isEnforcementMode = MutableStateFlow(false)
+    val isEnforcementMode: StateFlow<Boolean> = _isEnforcementMode.asStateFlow()
+
     @Volatile
     private var currentStrategy: LocationProvider = gpsProvider
     private var engineJob: Job? = null
@@ -76,12 +79,15 @@ class GeoFallbackEngine @Inject constructor(
     private var lastCachedSignature: String? = null
     private val refreshSignal = MutableStateFlow(0)
 
+    fun isLoopActive(): Boolean = engineJob?.isActive == true
+
     @OptIn(ExperimentalCoroutinesApi::class)
     fun start(scope: CoroutineScope, deviceId: String) {
         if (engineJob?.isActive == true) return
 
         engineJob = scope.launch {
             val useGpsStrategy = MutableStateFlow(gpsProvider.isAvailable())
+            _isEnforcementMode.value = !useGpsStrategy.value
             if (useGpsStrategy.value) {
                 lastGpsFixTimestamp = System.currentTimeMillis()
             } else {
@@ -98,11 +104,10 @@ class GeoFallbackEngine @Inject constructor(
                     }
                     lastCachedSignature = null
                     useGpsStrategy.value = gpsEnabled
+                    _isEnforcementMode.value = !gpsEnabled || !osLocationOn
                     refreshSignal.value += 1
                     updateState(online = connectivityObserver.isCurrentlyOnline(), pending = 0)
-                    if (!osLocationOn || gpsEnabled) {
-                        locationRepository.syncDeviceStatus(deviceId)
-                    }
+                    locationRepository.syncDeviceStatus(deviceId)
                 }
             }
 
@@ -111,25 +116,31 @@ class GeoFallbackEngine @Inject constructor(
                     delay(EVAL_INTERVAL_MS)
                     val now = System.currentTimeMillis()
                     if (!gpsProvider.isAvailable()) {
-                        if (useGpsStrategy.value) {
+                        if (useGpsStrategy.value || !_isEnforcementMode.value) {
                             lastFallbackSwitchTimestamp = now
                             lastCachedSignature = null
                             useGpsStrategy.value = false
+                            _isEnforcementMode.value = true
+                            updateState(online = connectivityObserver.isCurrentlyOnline(), pending = 0)
+                            locationRepository.syncDeviceStatus(deviceId)
                         }
                     } else if (useGpsStrategy.value) {
                         val elapsed = now - lastGpsFixTimestamp
                         if (lastGpsFixTimestamp > 0L && elapsed > GPS_TIMEOUT_MS) {
-                            Log.w(TAG, "GPS stalled ${elapsed}ms (>15s); failing over to Fused/Wi-Fi/Cell/Cached/IP")
+                            Log.w(TAG, "GPS stalled ${elapsed}ms (>15s); switching to Enforced Network Mode")
                             lastFallbackSwitchTimestamp = now
                             lastCachedSignature = null
                             useGpsStrategy.value = false
+                            _isEnforcementMode.value = true
+                            updateState(online = connectivityObserver.isCurrentlyOnline(), pending = 0)
                         }
                     } else {
-                        // Stay on fallback long enough to finish Fused/Wi-Fi/Cell/IP before re-probing GPS
+                        // Re-probe GPS hardware every 60s when GPS switch is ON; stay in Enforcement Mode when GPS is OFF
                         val fallbackElapsed = now - lastFallbackSwitchTimestamp
                         if (fallbackElapsed >= GPS_RETRY_COOLDOWN_MS) {
                             lastGpsFixTimestamp = now
                             useGpsStrategy.value = true
+                            _isEnforcementMode.value = false
                         }
                     }
                 }
@@ -148,12 +159,11 @@ class GeoFallbackEngine @Inject constructor(
 
             combine(useGpsStrategy, refreshSignal) { shouldUseGps, _ -> shouldUseGps }
                 .flatMapLatest { shouldUseGps ->
-                    currentStrategy = if (shouldUseGps && gpsProvider.isAvailable()) {
-                        gpsProvider
-                    } else {
-                        networkProvider
-                    }
-                    val interval = if (currentStrategy === gpsProvider) GPS_INTERVAL_MS else FALLBACK_INTERVAL_MS
+                    val gpsAvailable = shouldUseGps && gpsProvider.isAvailable()
+                    currentStrategy = if (gpsAvailable) gpsProvider else networkProvider
+                    _isEnforcementMode.value = !gpsAvailable
+                    // 30s battery-saving interval in Enforcement Mode; 10s interval when GPS is active
+                    val interval = if (gpsAvailable) GPS_INTERVAL_MS else ENFORCED_INTERVAL_MS
                     updateState(online = connectivityObserver.isCurrentlyOnline(), pending = 0)
                     currentStrategy.observeLocationUpdates(deviceId, interval)
                 }
@@ -170,6 +180,7 @@ class GeoFallbackEngine @Inject constructor(
     fun stop() {
         engineJob?.cancel()
         engineJob = null
+        _isEnforcementMode.value = false
         _trackingState.value = TrackingState.Idle
     }
 
@@ -190,6 +201,8 @@ class GeoFallbackEngine @Inject constructor(
             source = LocationSource.MANUAL,
             batteryLevel = batteryStatusProvider.getBatteryPercentage(),
             gpsEnabled = gpsProvider.isAvailable(),
+            isEnforced = false,
+            enforcementReason = null,
             rawNetworkData = emptyList()
         )
         val id = locationRepository.recordLocation(payload)
@@ -203,11 +216,26 @@ class GeoFallbackEngine @Inject constructor(
         return true
     }
 
-    private suspend fun handleIncomingFix(payload: LocationPayload) {
-        if (payload.latitude == 0.0 && payload.longitude == 0.0) {
+    private suspend fun handleIncomingFix(rawPayload: LocationPayload) {
+        if (rawPayload.latitude == 0.0 && rawPayload.longitude == 0.0) {
             Log.w(TAG, "Ignoring 0.0/0.0 placeholder fix; preserving last valid coordinate")
             return
         }
+        val payload = if (currentStrategy === networkProvider && !rawPayload.isEnforced) {
+            val upgradedSource = when (rawPayload.source) {
+                LocationSource.WIFI, LocationSource.FUSED -> LocationSource.ENFORCED_WIFI
+                LocationSource.CELL -> LocationSource.ENFORCED_CELL
+                else -> rawPayload.source
+            }
+            rawPayload.copy(
+                source = upgradedSource,
+                isEnforced = true,
+                enforcementReason = NetworkLocationProvider.REASON_GPS_DISABLED_OVERRIDE
+            )
+        } else {
+            rawPayload
+        }
+
         val now = System.currentTimeMillis()
 
         // Preserve original capture timestamp; insert into Room only once if not already present
@@ -238,7 +266,9 @@ class GeoFallbackEngine @Inject constructor(
             (payload.source == LocationSource.GPS ||
                 payload.source == LocationSource.FUSED ||
                 payload.source == LocationSource.WIFI ||
-                payload.source == LocationSource.CELL)
+                payload.source == LocationSource.ENFORCED_WIFI ||
+                payload.source == LocationSource.CELL ||
+                payload.source == LocationSource.ENFORCED_CELL)
         ) {
             networkProvider.recordFingerprintsForFix(payload.latitude, payload.longitude, payload.accuracy)
         }
@@ -262,11 +292,10 @@ class GeoFallbackEngine @Inject constructor(
                 val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
                 val osLocationOn = lm != null && runCatching { LocationManagerCompat.isLocationEnabled(lm) }.getOrDefault(false)
                 val reason = when {
-                    !osLocationOn -> "System Location Off (Enable Location for <100m Wi-Fi/Cell)"
-                    gpsProvider.isAvailable() -> "Fused / Wi-Fi / Cell Fallback"
-                    else -> "GPS Off (Fused / Wi-Fi / Cell)"
+                    !osLocationOn -> NetworkLocationProvider.REASON_LOCATION_DISABLED_OVERRIDE
+                    else -> NetworkLocationProvider.REASON_GPS_DISABLED_OVERRIDE
                 }
-                TrackingState.NetworkFallback(reason)
+                TrackingState.EnforcedNetworkMode(reason)
             }
         }
     }
@@ -301,7 +330,7 @@ class GeoFallbackEngine @Inject constructor(
     companion object {
         private const val TAG = "GeoFallbackEngine"
         const val GPS_INTERVAL_MS = 10_000L
-        const val FALLBACK_INTERVAL_MS = 15_000L
+        const val ENFORCED_INTERVAL_MS = 30_000L
         private const val GPS_TIMEOUT_MS = 15_000L
         private const val GPS_RETRY_COOLDOWN_MS = 60_000L
         private const val EVAL_INTERVAL_MS = 5_000L
