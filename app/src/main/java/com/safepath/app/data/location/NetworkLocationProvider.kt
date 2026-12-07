@@ -135,7 +135,7 @@ class NetworkLocationProvider @Inject constructor(
         if (entities.isNotEmpty()) {
             runCatching {
                 fingerprintDao.upsertAll(entities)
-                fingerprintDao.trimToLast250()
+                fingerprintDao.trimToLast1000()
             }
         }
     }
@@ -154,24 +154,29 @@ class NetworkLocationProvider @Inject constructor(
         val wifiSignals = collectTopWifiSignals()
         val cellSignals = collectCellTowerSignals()
 
-        // Priority 2: Google Fused Network + OS Network Provider + recent OS network cache (concurrent)
+        // Priority 2: Google Fused Network (Balanced + Aggressive Wi-Fi/RTT) + OS Network Provider + recent OS cache (concurrent)
         var bestFusedCandidate: ResolvedCoord? = null
         if (osLocationOn) {
-            val (balanced, osNetwork, freshOsLast) = coroutineScope {
-                val balancedJob = async {
-                    fetchFusedWithPriority(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 4_000L)
+            bestFusedCandidate = coroutineScope {
+                val highJob = async {
+                    fetchFusedWithPriority(Priority.PRIORITY_HIGH_ACCURACY, 6_500L)
                 }
-                val osNetJob = async { fetchOsNetworkProviderFix(3_500L) }
+                val balancedJob = async {
+                    fetchFusedWithPriority(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 6_500L)
+                }
+                val osNetJob = async { fetchOsNetworkProviderFix(5_000L) }
                 val lastKnownJob = async {
                     fetchOsLastKnownLocation()?.takeIf {
                         (now - it.timestamp) in 0L..MAX_FRESH_OS_NETWORK_AGE_MS && it.accuracy <= 350f
                     }
                 }
-                Triple(balancedJob.await(), osNetJob.await(), lastKnownJob.await())
+                listOfNotNull(
+                    highJob.await(),
+                    balancedJob.await(),
+                    osNetJob.await(),
+                    lastKnownJob.await()
+                ).minByOrNull { it.accuracy }
             }
-
-            bestFusedCandidate = listOfNotNull(balanced, osNetwork, freshOsLast)
-                .minByOrNull { it.accuracy }
 
             if (bestFusedCandidate != null && bestFusedCandidate.accuracy <= TARGET_HIGH_ACCURACY_METERS) {
                 recordFingerprintsForFix(

@@ -248,7 +248,7 @@ class GeoFallbackEngine @Inject constructor(
                 val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
                 val osLocationOn = lm != null && runCatching { LocationManagerCompat.isLocationEnabled(lm) }.getOrDefault(false)
                 val reason = when {
-                    !osLocationOn -> "Location Off (Cached / IP / Manual)"
+                    !osLocationOn -> "System Location Off (Enable Location for <100m Wi-Fi/Cell)"
                     gpsProvider.isAvailable() -> "Fused / Wi-Fi / Cell Fallback"
                     else -> "GPS Off (Fused / Wi-Fi / Cell)"
                 }

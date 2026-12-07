@@ -17,6 +17,6 @@ interface FingerprintDao {
     @Query("SELECT * FROM radio_fingerprints WHERE signal_key IN (:keys) ORDER BY accuracy ASC, updated_at DESC")
     suspend fun findAllMatches(keys: List<String>): List<FingerprintEntity>
 
-    @Query("DELETE FROM radio_fingerprints WHERE signal_key NOT IN (SELECT signal_key FROM radio_fingerprints ORDER BY updated_at DESC LIMIT 250)")
-    suspend fun trimToLast250()
+    @Query("DELETE FROM radio_fingerprints WHERE signal_key NOT IN (SELECT signal_key FROM radio_fingerprints ORDER BY updated_at DESC LIMIT 1000)")
+    suspend fun trimToLast1000()
 }
