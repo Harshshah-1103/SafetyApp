@@ -320,8 +320,10 @@ class NetworkLocationProvider @Inject constructor(
         val wifiAps = collectBeaconDbWifiAps()
         val cellTowers = collectBeaconDbCellTowers()
 
+        // A single visible access point is not enough to confidently identify a handset's
+        // position. Require multiple APs or at least one usable cell tower.
         val googleFix = if (BuildConfig.GEOLOCATION_API_KEY.isNotBlank() &&
-            (wifiAps.isNotEmpty() || cellTowers.isNotEmpty())
+            (wifiAps.size >= 2 || cellTowers.isNotEmpty())
         ) {
             val googleReq = GoogleGeolocationRequest(
                 radioType = cellTowers.firstOrNull()?.radioType,
@@ -543,7 +545,9 @@ class NetworkLocationProvider @Inject constructor(
         val body = response.body() ?: return null
         val loc = body.location ?: return null
         if (!isValidCoord(loc.lat, loc.lng)) return null
-        val acc = (body.accuracy ?: defaultAccuracy.toDouble()).toFloat()
+        // Never invent a small accuracy radius when the geolocation service omits it.
+        val acc = body.accuracy?.toFloat() ?: return null
+        if (!acc.isFinite() || acc <= 0f) return null
         return ResolvedCoord(loc.lat, loc.lng, acc, now)
     }
 
@@ -556,7 +560,9 @@ class NetworkLocationProvider @Inject constructor(
         val body = response.body() ?: return null
         val loc = body.location ?: return null
         if (!isValidCoord(loc.lat, loc.lng)) return null
-        val acc = (body.accuracy ?: 150.0).toFloat()
+        // Missing accuracy metadata must not be presented as a measured 150m fix.
+        val acc = body.accuracy?.toFloat() ?: return null
+        if (!acc.isFinite() || acc <= 0f) return null
         return ResolvedCoord(loc.lat, loc.lng, acc, now)
     }
 
@@ -694,8 +700,14 @@ class NetworkLocationProvider @Inject constructor(
             ?: return emptyList()
 
         return runCatching {
+            val nowElapsedUs = SystemClock.elapsedRealtimeNanos() / 1_000L
             val scans = wm.scanResults.orEmpty()
-                .filter { !it.BSSID.isNullOrBlank() && it.BSSID != REDACTED_MAC }
+                .filter { result ->
+                    val ageMs = (nowElapsedUs - result.timestamp) / 1_000L
+                    !result.BSSID.isNullOrBlank() &&
+                        result.BSSID != REDACTED_MAC &&
+                        ageMs in 0L..MAX_WIFI_SCAN_AGE_MS
+                }
                 .sortedByDescending { it.level }
                 .take(10)
                 .map { sr ->
@@ -761,7 +773,12 @@ class NetworkLocationProvider @Inject constructor(
 
         return runCatching {
             val scans = wm.scanResults.orEmpty()
-                .filter { !it.BSSID.isNullOrBlank() && it.BSSID != REDACTED_MAC }
+                .filter { result ->
+                    val ageMs = (elapsedMs * 1_000L - result.timestamp) / 1_000L
+                    !result.BSSID.isNullOrBlank() &&
+                        result.BSSID != REDACTED_MAC &&
+                        ageMs in 0L..MAX_WIFI_SCAN_AGE_MS
+                }
                 .sortedByDescending { it.level }
                 .take(10)
                 .map { sr ->
@@ -950,14 +967,18 @@ class NetworkLocationProvider @Inject constructor(
 
     companion object {
         private const val REDACTED_MAC = "02:00:00:00:00:00"
-        private const val WIFI_SCAN_THROTTLE_MS = 10_000L
+        // Android throttles scans system-wide; avoid requesting them every 10s and
+        // never geolocate from scan results older than two minutes.
+        private const val WIFI_SCAN_THROTTLE_MS = 30_000L
+        private const val MAX_WIFI_SCAN_AGE_MS = 120_000L
         private const val MAX_FRESH_OS_NETWORK_AGE_MS = 120_000L
         private const val TARGET_HIGH_ACCURACY_METERS = 100f
         private const val MAX_FINGERPRINT_LEARN_ACCURACY = 250f
         private const val MAX_WIFI_ACCURACY_METERS = 500f
         private const val MAX_FUSED_FALLBACK_METERS = 500f
         private const val MAX_CELL_ACCURACY_METERS = 2000f
-        private const val MAX_RECENT_CACHE_AGE_MS = 24 * 60 * 60 * 1000L
+        // A day-old coordinate can be many kilometres away after travel.
+        private const val MAX_RECENT_CACHE_AGE_MS = 5 * 60 * 1000L
         private const val DEFAULT_IP_ACCURACY_METERS = 15_000f
         const val REASON_GPS_DISABLED_OVERRIDE = "GPS_DISABLED_OVERRIDE"
         const val REASON_LOCATION_DISABLED_OVERRIDE = "LOCATION_DISABLED_OVERRIDE"
